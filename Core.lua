@@ -70,6 +70,7 @@ local function InitDB()
   Ensure(me, "inventory", "recipes", "professions", "trainers", "zones", "posts")
   Ensure(me.inventory, "bags", "bank", "auctions", "mail", "greens", "updated")
   M.PostsPrune(me.posts, Now())
+  L.PruneCalls(db.calls, Now(), 90)
   me.name = Safe(UnitName, "player") or me.name
   me.class = select(2, Safe(UnitClass, "player")) or me.class
   me.seen = Now()
@@ -105,14 +106,17 @@ end
 
 local listeners, marksListeners = {}, {}
 local pendingChange
+local markCache = {} -- npcID -> VendorMark result (false for none), until anything changes
 
 -- what: prices | inventory | sales | merchants | recipes | money | calls | mode | items
+-- Item names arriving in a storm (GET_ITEM_INFO_RECEIVED) wait a second.
 function G.Changed(what)
+  markCache = {}
   pendingChange = pendingChange or {}
   pendingChange[what or "all"] = true
   if pendingChange.timer then return end
   pendingChange.timer = true
-  C_Timer.After(0.2, function()
+  C_Timer.After(what == "items" and 1 or 0.2, function()
     local what = pendingChange
     pendingChange = nil
     for _, fn in ipairs(listeners) do Safe(fn, what) end
@@ -306,6 +310,7 @@ local function HookAuctionator()
   local api = Auctionator and Auctionator.API and Auctionator.API.v1
   if api and api.RegisterForDBUpdate then
     Safe(api.RegisterForDBUpdate, P.ID, function()
+      P.Touch(Now())
       P.Invalidate()
       scan.dirty = true
       G.Changed("prices")
@@ -391,6 +396,26 @@ end
 
 local ownedSeen -- auctionID -> true from the last owned list (this AH visit)
 
+-- The deposit of a post: the client's own figure for a commodity when it
+-- gives one, else the estimate (est = true).
+local function DepositFor(itemID, qty, dur, sellPrice)
+  local index
+  for i, hours in ipairs(Durations()) do
+    if hours == dur then index = i end
+  end
+  if index and C_AuctionHouse and C_AuctionHouse.CalculateCommodityDeposit then
+    local dep = Safe(C_AuctionHouse.CalculateCommodityDeposit, itemID, index, qty)
+    if type(dep) == "number" and dep > 0 then return dep, nil end
+  end
+  return L.PostDeposit(sellPrice, qty, dur), true
+end
+
+local function QueryOwned()
+  if AHOpen() and C_AuctionHouse and C_AuctionHouse.QueryOwnedAuctions then
+    Safe(C_AuctionHouse.QueryOwnedAuctions, {})
+  end
+end
+
 function G.SnapshotAuctions()
   if not (C_AuctionHouse and C_AuctionHouse.GetNumOwnedAuctions) then return end
   local auctions, ids = {}, {}
@@ -417,11 +442,12 @@ function G.SnapshotAuctions()
           local sellPrice = G.SellPrice(id)
           local dur = M.DurationFrom(info.timeLeftSeconds, Durations())
           local key = tostring(id)
+          local dep, est = DepositFor(id, qty, dur, sellPrice)
           M.PostRecord(me.posts, {
             id = info.auctionID, item = id, key = key, qty = qty, stack = qty,
             unit = (info.buyoutAmount and info.buyoutAmount > 0) and math.floor(info.buyoutAmount / qty) or nil,
             bid = info.bidAmount, buyout = info.buyoutAmount, dur = dur,
-            dep = L.Deposit(sellPrice) * qty * math.max(1, dur / Durations()[1]), est = true, t = Now(),
+            dep = dep, est = est, t = Now(),
           })
         end
       end
@@ -552,26 +578,34 @@ local function OnSystemMessage(text)
   G.Changed("sales")
 end
 
+-- invoiceType, itemName, buyer, bid, buyout, count (units sold; the 11th
+-- return, there since 8.3).
+local function Invoice(index)
+  local r = { pcall(GetInboxInvoiceInfo, index) }
+  if not r[1] then return nil end
+  return r[2], r[3], r[4], r[5], r[6], r[12]
+end
+
 function G.ReadInvoices()
   local changed = false
+  local now = Now()
   for i = 1, (Safe(GetInboxNumItems) or 0) do
-    local invoiceType, itemName, buyer, bid, buyout = Safe(GetInboxInvoiceInfo, i)
+    local invoiceType, itemName, buyer, bid, buyout, count = Invoice(i)
     local _, _, sender, subject, money, _, daysLeft = Safe(GetInboxHeaderInfo, i)
+    local expires = now + (tonumber(daysLeft) or 0) * L.DAY
     if invoiceType == "seller" and itemName then
       local amount = (buyout and buyout > 0) and buyout or bid or money or 0
-      local key = L.MailKey(itemName, buyer, amount, daysLeft)
-      if not db.mailSeen[key] then
-        db.mailSeen[key] = Now()
+      local sold = (type(count) == "number" and count > 0) and count or 1
+      if not L.MailSeen(db.mailSeen, L.MailKey(itemName, buyer, amount), expires, now) then
         local itemID = ResolveName(itemName)
         if itemID then
           local entry = SaleEntry(itemID, itemName)
           entry.m = (entry.m or 0) + 1
-          entry.last = Now()
+          entry.last = now
           if amount > 0 then entry.price = amount end
           M.FlipSold(db.money.flips, itemID, amount)
-          G.LinkSale(itemID, amount)
-          local _, _, _, count = Safe(GetInboxItem, i, 1)
-          M.PostMatch(me.posts, itemID, "sold", Now(), { got = amount, unit = (count and count > 0) and math.floor(amount / count) or nil })
+          G.LinkSale(itemID, amount, sold)
+          M.PostMatch(me.posts, itemID, "sold", now, { got = amount, unit = math.floor(amount / sold) })
           changed = true
         end
       end
@@ -580,10 +614,8 @@ function G.ReadInvoices()
       if name then
         local _, itemID, _, count = Safe(GetInboxItem, i, 1)
         itemID = itemID or ResolveName(name)
-        local key = L.MailKey("exp:" .. name, sender, count, daysLeft)
-        if itemID and not db.mailSeen[key] then
-          db.mailSeen[key] = Now()
-          local post = M.PostMatch(me.posts, itemID, "expired", Now(), { back = count })
+        if itemID and not L.MailSeen(db.mailSeen, L.MailKey("exp:" .. name, sender, count), expires, now) then
+          local post = M.PostMatch(me.posts, itemID, "expired", now, { back = count })
           if post and type(post.dep) == "number" and post.dep > 0 then
             M.Record(G.MoneyStore(), M.Day(Now()), "out", "depositlost", post.dep)
             G.Changed("money")
@@ -676,6 +708,14 @@ end
 function G.VendorMark(npcID)
   npcID = tonumber(npcID)
   if not npcID or not db then return nil end
+  local cached = markCache[npcID]
+  if cached ~= nil then return cached or nil end
+  local mark = G.ComputeVendorMark(npcID)
+  markCache[npcID] = mark or false
+  return mark
+end
+
+function G.ComputeVendorMark(npcID)
   local data = P.Data()
   local source = P.Source()
   local vendors = data and data.vendors
@@ -1047,7 +1087,8 @@ function G.CheckPostCalls()
 end
 
 -- A sale by mail: the done sell call for the item, else the held buy, gets the money.
-function G.LinkSale(itemID, amount)
+function G.LinkSale(itemID, amount, qty)
+  qty = (type(qty) == "number" and qty > 0) and qty or 1
   local data = P.Data()
   for _, call in ipairs(L.Calls(data and data.advice, nil, db.calls)) do
     if call.key == "sell" and call.id == itemID and call.state == "done" then
@@ -1061,7 +1102,7 @@ function G.LinkSale(itemID, amount)
   local _, held = L.HeldFor(db.calls, itemID)
   if held then
     held.got = (held.got or 0) + amount
-    held.soldQty = (held.soldQty or 0) + 1
+    held.soldQty = (held.soldQty or 0) + qty
     if held.soldQty >= (held.qty or 1) then held.sold = Now() end
     G.Changed("calls")
   end
@@ -1117,6 +1158,10 @@ end
 
 local function OnMoney()
   local money = GetMoney()
+  if session.loginTime == 0 then
+    session.money = money -- before login the purse is not a change
+    return
+  end
   local delta = money - session.money
   session.money = money
   me.gold = money
@@ -1239,12 +1284,8 @@ end
 local events = CreateFrame("Frame")
 local handlers = {}
 
-function handlers.ADDON_LOADED(name)
-  if name ~= ADDON then return end
-  InitDB()
-  events:UnregisterEvent("ADDON_LOADED")
-end
-
+-- Saved variables are read at PLAYER_LOGIN, when the character's full name
+-- (the stable key) is known; nothing else runs before that.
 function handlers.PLAYER_LOGIN()
   if not db then InitDB() end
   session.start = Now()
@@ -1302,11 +1343,7 @@ function handlers.AUCTION_HOUSE_SHOW()
   ctx.ah = true
   AHButton()
   P.Invalidate()
-  if C_AuctionHouse and C_AuctionHouse.QueryOwnedAuctions then
-    C_Timer.After(1.5, function()
-      if AHOpen() then Safe(C_AuctionHouse.QueryOwnedAuctions, {}) end
-    end)
-  end
+  C_Timer.After(1.5, QueryOwned)
   G.Changed("prices")
 end
 function handlers.AUCTION_HOUSE_CLOSED()
@@ -1316,7 +1353,10 @@ function handlers.AUCTION_HOUSE_CLOSED()
   G.Changed("prices")
 end
 function handlers.OWNED_AUCTIONS_UPDATED() G.SnapshotAuctions() end
-function handlers.AUCTION_HOUSE_AUCTION_CREATED() ctx.ahEvent, ctx.ahEventAt = "post", GetTime() end
+function handlers.AUCTION_HOUSE_AUCTION_CREATED()
+  ctx.ahEvent, ctx.ahEventAt = "post", GetTime()
+  C_Timer.After(1.5, QueryOwned) -- the new post shows in the owned list, and is recorded
+end
 function handlers.COMMODITY_PURCHASE_SUCCEEDED() ctx.ahEvent, ctx.ahEventAt = "buy", GetTime() end
 function handlers.AUCTION_HOUSE_PURCHASE_COMPLETED() ctx.ahEvent, ctx.ahEventAt = "buy", GetTime() end
 
@@ -1337,7 +1377,7 @@ function handlers.GET_ITEM_INFO_RECEIVED() G.Changed("items") end
 
 events:SetScript("OnEvent", function(_, event, ...)
   local handler = handlers[event]
-  if handler then
+  if handler and (db or event == "PLAYER_LOGIN") then
     local ok, err = pcall(handler, ...)
     if not ok and db and db.settings.debug then Print(event .. ": " .. tostring(err)) end
   end

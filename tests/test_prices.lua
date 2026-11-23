@@ -119,13 +119,33 @@ ahOpen = true
 eq(P.Source(), "auctionator", "AH open: live wins")
 eq(P.Usual(3860), 1382.5, "AH open: live usual"); eq(P.Now(3860), 1395, "AH open: live now")
 ahOpen = false
+-- A scan this session beats data from before it, even without a replicate scan time
+TenMinuteGoblinData.updated = now - 600
+AUCTIONATOR_SAVEDVARS = {}
+P.Invalidate()
+eq(P.Source(), "data", "data beats a midnight-old database")
+P.Touch(now - 60)
+eq(P.LastScan(), now - 60, "a live update is the scan time")
+eq(P.Source(), "auctionator", "live update beats older data")
+eq(P.SourceText(), "Prices 1m", "live age shown")
+P.liveAt = nil
+AUCTIONATOR_SAVEDVARS = { TimeOfLastReplicateScan = now - 3600 }
+P.Invalidate()
 -- Old data loses
 TenMinuteGoblinData.updated = now - 4 * 3600
 P.Invalidate()
 eq(P.Source(), "auctionator", "old data loses")
 eq(P.Usual(3860), 1382.5, "old data: live usual")
+-- The data read is cached per table, the age moves
+local d1 = P.Data()
+eq(P.Data(), d1, "data read cached")
+eq(d1.age, 4 * 3600, "data age")
+TenMinuteGoblinData.updated = now - 300
+eq(P.Data() ~= d1, true, "a new stamp is read again")
+eq(P.Data().fresh, true, "fresh again")
 TenMinuteGoblinData = nil
 P.Invalidate()
+eq(P.Data(), nil, "no data addon")
 
 -- TSM, when nothing else knows the item
 TSM_API = { GetCustomPriceValue = function(kind, key)

@@ -308,7 +308,32 @@ local pattern = L.Pattern("A buyer has been found for your auction of %s.")
 eq(("A buyer has been found for your auction of Mithril Bar."):match(pattern), "Mithril Bar", "sold line parsed")
 eq(("Something else."):match(pattern), nil, "other line ignored")
 eq(L.Pattern(nil), nil, "pattern nil")
-eq(L.MailKey("Mithril Bar", "Buyer", 1400, 29.6), "Mithril Bar|Buyer|1400|30", "mail key")
+eq(L.MailKey("Mithril Bar", "Buyer", 1400), "Mithril Bar|Buyer|1400", "mail key")
+-- The same mail read on three visits over two days is one sale; another sale of the same kind a day later is new.
+local seen = {}
+local mailBase = L.MailKey("Mithril Bar", "Buyer", 1400)
+local expires = now + 29.97 * 86400
+eq(L.MailSeen(seen, mailBase, expires, now), false, "first read counts")
+eq(L.MailSeen(seen, mailBase, expires - 600, now + 600), true, "read again minutes later: seen")
+eq(L.MailSeen(seen, mailBase, expires + 1800, now + 86400), true, "read again a day later (an hour off): seen")
+eq(L.MailSeen(seen, mailBase, expires + 86400, now + 86400), false, "a second identical sale a day later: new")
+eq(L.MailSeen(nil, mailBase, expires, now), true, "no store: treated as seen")
+-- Held buys: the oldest closes first; old outcomes are pruned, held or not.
+local heldCalls = {
+  ["buy:a"] = { state = "done", id = 3860, paid = 100, done = now - 300 },
+  ["buy:b"] = { state = "done", id = 3860, paid = 100, done = now - 900 },
+  ["buy:c"] = { state = "done", id = 3860, paid = 100, done = now - 100, sold = now },
+  ["buy:old"] = { state = "pass", t = now - 100 * 86400 },
+  ["buy:oldheld"] = { state = "done", id = 2840, paid = 50, done = now - 95 * 86400 },
+  bad = 5,
+}
+eq((L.HeldFor(heldCalls, 3860)), "buy:b", "oldest held buy first")
+L.PruneCalls(heldCalls, now, 90)
+eq(heldCalls["buy:old"], nil, "old pass pruned"); eq(heldCalls["buy:oldheld"], nil, "old held pruned"); eq(heldCalls.bad, nil, "junk pruned")
+eq(heldCalls["buy:a"] ~= nil and heldCalls["buy:c"] ~= nil, true, "recent calls kept")
+eq(L.PostDeposit(100, 20, 24), 600, "deposit: 15% of 100c x 20 units x two 12 h halves")
+eq(L.PostDeposit(100, 1, 2), 2, "deposit: a sixth of 15c for 2 h")
+eq(L.PostDeposit(nil, 5, 8), 0, "deposit: no vendor price")
 eq(L.NpcID("Creature-0-4234-1-123-3344-000A1B2C3D"), 3344, "npc id")
 eq(L.NpcID("Player-1234-0005ABCD"), nil, "player guid is not an npc")
 eq(L.NpcID(nil), nil, "npc id nil")

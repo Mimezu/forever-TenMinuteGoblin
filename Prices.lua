@@ -151,27 +151,38 @@ function P.ScanDays()
   return n
 end
 
--- When Auctionator last scanned: the replicate scan time, else the newest
--- day in the database (midnight). nil when it never did.
+-- Auctionator wrote prices just now (its DB update callback): live is this
+-- fresh from here on, whatever the saved scan time says.
+function P.Touch(t)
+  P.liveAt = t or P.env.time()
+  P.lastScan = nil
+end
+
+-- When Auctionator last scanned: the newest of the replicate scan time, a
+-- price update seen this session and the newest day in the database
+-- (midnight). nil when it never did.
 function P.LastScan()
   if P.lastScan ~= nil then return P.lastScan or nil end
   local saved = P.env.savedVars()
   local t = type(saved) == "table" and saved.TimeOfLastReplicateScan
-  if type(t) ~= "number" then
-    local db = P.DB()
-    local newest
-    if db then
-      for _, entry in pairs(db) do
-        if type(entry) == "table" and type(entry.h) == "table" then
-          for day in pairs(entry.h) do
-            local d = tonumber(day)
-            if d and (newest == nil or d > newest) then newest = d end
-          end
+  t = type(t) == "number" and t or nil
+  local db = P.DB()
+  local newest
+  if db then
+    for _, entry in pairs(db) do
+      if type(entry) == "table" and type(entry.h) == "table" then
+        for day in pairs(entry.h) do
+          local d = tonumber(day)
+          if d and (newest == nil or d > newest) then newest = d end
         end
       end
     end
-    t = newest and (newest * L.DAY + P.DayZero()) or nil
   end
+  if newest then
+    local midnight = newest * L.DAY + P.DayZero()
+    if t == nil or midnight > t then t = midnight end
+  end
+  if type(P.liveAt) == "number" and (t == nil or P.liveAt > t) then t = P.liveAt end
   P.lastScan = t or false
   return t
 end
@@ -188,8 +199,23 @@ end
 -- The data addon and TSM
 ---------------------------------------------------------------------------
 
+-- Read once per data table (the scan asks thousands of times); only the age
+-- moves.
+local dataCache, dataRaw, dataItems
 function P.Data()
-  return L.ReadData(P.env.data(), P.env.time())
+  local raw = P.env.data()
+  if type(raw) ~= "table" then
+    dataCache = nil
+    return nil
+  end
+  local now = P.env.time()
+  if not dataCache or dataRaw ~= raw or dataItems ~= raw.items or dataCache.updated ~= raw.updated then
+    dataCache, dataRaw, dataItems = L.ReadData(raw, now), raw, raw.items
+    if not dataCache then return nil end
+  end
+  local age = math.max(0, now - dataCache.updated)
+  dataCache.age, dataCache.fresh = age, age < L.FRESH
+  return dataCache
 end
 
 function P.DataItem(itemID)

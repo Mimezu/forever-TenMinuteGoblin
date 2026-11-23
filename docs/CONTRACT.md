@@ -52,9 +52,9 @@ TenMinuteGoblinDB = {
 
   sales = { [itemID] = { c = chat lines, m = mails, last = t, price = last amount, name } },
   salesByName = { [name] = itemID },
-  mailSeen = { [key] = t },         -- invoice dedupe, 40 days
+  mailSeen = { [key] = t },         -- invoice dedupe, 40 days; key = "item|buyer|amount|expiry hour"
 
-  calls = {                         -- the one call-state store (account-wide)
+  calls = {                         -- the one call-state store (account-wide), 90 days
     [callId] = { state = "done" | "pass" | "later", t, done = t | nil,
       id = itemID, qty, paid = copper, got = copper, from = buy callId, sold = t, soldQty },
   },

@@ -353,6 +353,15 @@ function L.Deposit(sellPrice)
   return math.floor(sellPrice * L.DEPOSIT_RATE)
 end
 
+-- Estimated deposit of a post: the 12 h rate scaled to its hours (2 h: a
+-- sixth, 24 h: double), over the units posted.
+function L.PostDeposit(sellPrice, qty, hours)
+  local base = L.Deposit(sellPrice) * math.max(1, tonumber(qty) or 1)
+  local h = tonumber(hours) or 12
+  if h <= 0 then h = 12 end
+  return math.floor(base * h / 12)
+end
+
 -- (b) Merchant item worth buying to resell. item = { cost, usual, sells,
 -- stock (nil = unlimited), sellPrice (vendor sell, for the deposit) }.
 function L.MerchantFlip(item, rules)
@@ -725,13 +734,35 @@ function L.Holding(outcomes)
 end
 
 -- The buy call an item in the bags belongs to (held for a flip), or nil.
+-- Several held buys of one item: the oldest first (a sale closes it first).
 function L.HeldFor(outcomes, itemID)
+  local bestId, best
   for callId, o in pairs(outcomes or {}) do
     if type(o) == "table" and o.state == "done" and o.id == itemID and type(o.paid) == "number" and not o.sold and o.from == nil then
-      return callId, o
+      local t = o.done or o.t or 0
+      if best == nil or t < (best.done or best.t or 0) then
+        bestId, best = callId, o
+      end
     end
   end
-  return nil
+  return bestId, best
+end
+
+-- Outcomes older than `days` (90) go; the store stays small.
+function L.PruneCalls(outcomes, now, days)
+  if type(outcomes) ~= "table" or type(now) ~= "number" then
+    return outcomes
+  end
+  local cutoff = now - (days or 90) * L.DAY
+  for id, o in pairs(outcomes) do
+    if type(o) ~= "table" then
+      outcomes[id] = nil
+    else
+      local t = math.max(o.t or 0, o.done or 0, o.sold or 0)
+      if t < cutoff then outcomes[id] = nil end
+    end
+  end
+  return outcomes
 end
 
 -- Headline notes: at most 3 short strings.
@@ -847,9 +878,24 @@ function L.Pattern(format)
 end
 
 -- Dedupe key for a seller invoice: the same sale read twice is one sale.
-function L.MailKey(itemName, buyer, amount, daysLeft)
-  return table.concat({ tostring(itemName), tostring(buyer), tostring(amount or 0),
-    tostring(math.floor((daysLeft or 0) + 0.5)) }, "|")
+function L.MailKey(itemName, buyer, amount)
+  return table.concat({ tostring(itemName), tostring(buyer), tostring(amount or 0) }, "|")
+end
+
+-- Has this mail been counted? The inbox is read again on every visit for up
+-- to 30 days, so the key carries the hour the mail expires (now + days left),
+-- which stays put from one visit to the next; a neighbouring hour counts as
+-- the same mail. Marks it seen. seen = { [key] = t }.
+function L.MailSeen(seen, base, expires, now)
+  if type(seen) ~= "table" or type(base) ~= "string" then
+    return true
+  end
+  local hour = math.floor((tonumber(expires) or 0) / 3600)
+  for d = -1, 1 do
+    if seen[base .. "|" .. (hour + d)] then return true end
+  end
+  seen[base .. "|" .. hour] = now
+  return false
 end
 
 -- "Creature-0-4234-1-123-3344-000A1B2C3D" -> 3344

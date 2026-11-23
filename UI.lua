@@ -31,9 +31,11 @@ local function Now() return time() end
 
 local SMALL = { done = "Interface\\RaidFrame\\ReadyCheck-Ready", later = "Interface\\Buttons\\UI-SpellbookIcon-NextPage-Up", pass = "Interface\\RaidFrame\\ReadyCheck-NotReady" }
 
+local SMALL_SIZE = 26 -- a pad-friendly target inside a 36 px row
+
 local function SmallButton(row, kind, tip)
   local b = CreateFrame("Button", nil, row)
-  b:SetSize(22, 22)
+  b:SetSize(SMALL_SIZE, SMALL_SIZE)
   local icon = b:CreateTexture(nil, "ARTWORK")
   icon:SetAllPoints()
   icon:SetTexture(SMALL[kind])
@@ -130,10 +132,11 @@ local function NewRow(parent, index)
     self.done:SetShown(calls); self.later:SetShown(calls); self.pass:SetShown(calls)
     self.tick:SetShown(m.done == true)
     if calls then
-      self.b:ClearAllPoints(); self.b:SetPoint("RIGHT", -92, 4)
-      self.bLabel:ClearAllPoints(); self.bLabel:SetPoint("RIGHT", -92, -9)
-      self.a:ClearAllPoints(); self.a:SetPoint("RIGHT", -204, 4)
-      self.aLabel:ClearAllPoints(); self.aLabel:SetPoint("RIGHT", -204, -9)
+      local shift = 8 + 3 * SMALL_SIZE + 2 * 4 + 10 -- past the three buttons
+      self.b:ClearAllPoints(); self.b:SetPoint("RIGHT", -shift, 4)
+      self.bLabel:ClearAllPoints(); self.bLabel:SetPoint("RIGHT", -shift, -9)
+      self.a:ClearAllPoints(); self.a:SetPoint("RIGHT", -(shift + 112), 4)
+      self.aLabel:ClearAllPoints(); self.aLabel:SetPoint("RIGHT", -(shift + 112), -9)
     else
       self.b:ClearAllPoints(); self.b:SetPoint("RIGHT", -12, 4)
       self.bLabel:ClearAllPoints(); self.bLabel:SetPoint("RIGHT", -12, -9)
@@ -175,9 +178,9 @@ local function NewPage(def)
   page.action:SetPoint("TOP", page.empty, "BOTTOM", 0, -10)
   page.action:Hide()
   page.back = S.NewButton(page, "Back", 10, -(H - 30), 90, function() UI.Back(page) end, 12, 26)
-  page.more = S.NewButton(page, "More", nil, nil, 90, function() page.pageIndex = (page.pageIndex or 1) + 1; UI.Draw(page) end, 12, 26)
+  page.more = S.NewButton(page, "More", nil, nil, 90, function() page.pageIndex = (page.pageIndex or 1) + 1; UI.Draw(page, true) end, 12, 26)
   page.more:SetPoint("BOTTOMRIGHT", -10, 4)
-  page.prev = S.NewButton(page, "Previous", nil, nil, 90, function() page.pageIndex = math.max(1, (page.pageIndex or 1) - 1); UI.Draw(page) end, 12, 26)
+  page.prev = S.NewButton(page, "Previous", nil, nil, 90, function() page.pageIndex = math.max(1, (page.pageIndex or 1) - 1); UI.Draw(page, true) end, 12, 26)
   page.prev:SetPoint("RIGHT", page.more, "LEFT", -6, 0)
   page.count = S.Text(page, "", nil, nil, 200, 11, S.DIM)
   page.count:SetPoint("BOTTOM", 0, 10)
@@ -187,11 +190,13 @@ local function NewPage(def)
 end
 
 -- A view: { title, rows = { models }, empty = "text", action = { label, fn }, right = "text" }
-function UI.Show(page, view, push)
+-- The page fades in when the player moves (a tab, a sub-list, a page), not
+-- when its numbers refresh behind him.
+function UI.Show(page, view, push, animate)
   if push and page.view then table.insert(page.stack, page.view) end
   page.view = view
   page.pageIndex = 1
-  UI.Draw(page)
+  UI.Draw(page, animate or push)
 end
 
 function UI.Back(page)
@@ -199,11 +204,11 @@ function UI.Back(page)
   if previous then
     page.view = previous
     page.pageIndex = 1
-    UI.Draw(page)
+    UI.Draw(page, true)
   end
 end
 
-function UI.Draw(page)
+function UI.Draw(page, animate)
   local view = page.view or { rows = {} }
   page.title:SetText(view.title or page.def.name)
   page.right:SetText(view.right or "")
@@ -225,7 +230,7 @@ function UI.Draw(page)
   page.prev:SetShown(pageCount > 1 and index > 1)
   page.count:SetText(pageCount > 1 and (index .. " / " .. pageCount) or "")
   for _, extra in ipairs(page.extras or {}) do extra:SetShown(#page.stack == 0) end
-  S.FadeIn(page, 0.1)
+  if animate then S.FadeIn(page, 0.1) end
 end
 
 ---------------------------------------------------------------------------
@@ -581,7 +586,7 @@ function UI.Select(key)
   if key == "deals" or key == "vendor" or key == "today" then
     G.Scan(function() if current == key then UI.Refresh() end end)
   end
-  UI.Show(page, VIEWS[key](page))
+  UI.Show(page, VIEWS[key](page), nil, true)
 end
 
 local function ModeControl(parent)
