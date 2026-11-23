@@ -482,7 +482,7 @@ function UI.TodayView(page)
   local counts = DayCounts()
   if counts then table.insert(rows, Section("Today's calls", nil, function() UI.Show(page, UI.DayView(page), true) end, counts)) end
   local empty, action = ScanEmpty("Nothing to do")
-  return { title = L.CallsBrief(mine, L.Plan(data and data.advice, G.Mode()), G.Mode()) or "Today", status = Right(),
+  return { title = L.CallsBrief(mine, L.Plan(data and data.advice, G.Mode()), G.Mode(), data and data.advice, G.db.calls) or "Today", status = Right(),
     rows = rows, empty = empty, action = action }
 end
 
@@ -935,7 +935,7 @@ function UI.Tracker(afterCelebration)
   local plan = L.Plan(data and data.advice, G.Mode())
   local open, nPlan = L.PlanOrder(mine, plan)
   local known = tracker.known
-  local brief = L.CallsBrief(mine, plan, G.Mode())
+  local brief = L.CallsBrief(mine, plan, G.Mode(), data and data.advice, G.db.calls)
   local anyDone = false
   for _, call in ipairs(mine) do if call.done ~= nil then anyDone = true break end end
   tracker.header.label:SetText("Goblin \194\183 " .. (brief or (#open == 0 and anyDone and "Done") or (#open .. " open")))
@@ -1021,7 +1021,7 @@ function UI.Briefing()
   local data = P.Data()
   if not data then return end
   local mine = G.Calls()
-  local brief = L.CallsBrief(mine, L.Plan(data.advice, G.Mode()), G.Mode())
+  local brief = L.CallsBrief(mine, L.Plan(data.advice, G.Mode()), G.Mode(), data.advice, G.db.calls)
   local notes = L.Notes(data.advice)
   if not brief and #notes == 0 then return end
   if not toast then

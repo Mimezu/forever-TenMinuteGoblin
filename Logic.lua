@@ -855,20 +855,57 @@ end
 -- its order is open; once some are done or hidden, the sum of what is left
 -- (so the line shrinks as he works). A plan with an order and nothing open
 -- in it falls back to the plain count. nil without calls.
-function L.CallsBrief(calls, plan, mode)
-  local order = plan and type(plan.order) == "table" and plan.order or nil
-  if plan and (order == nil or #order == 0 or select(2, L.PlanOrder(calls, plan)) > 0) then
-    local ordered, n = L.PlanOrder(calls, plan)
-    local minutes, gain = tonumber(plan.mins or plan.minutes), tonumber(plan.gain)
-    if order and n < #order then minutes, gain = nil, nil end
-    if minutes == nil or gain == nil then
-      local m, g = 0, 0
-      for i = 1, n do
-        m = m + (ordered[i].minutes or 0)
-        g = g + (type(ordered[i].gain) == "number" and ordered[i].gain or 0)
+-- The analyser's rows by call id, over every advice list (the plan's rows
+-- include farm, visit and merchant calls the sheet may not show).
+function L.AdviceRows(advice)
+  local rows = {}
+  if type(advice) ~= "table" then return rows end
+  for _, key in ipairs(L.ADVICE_KEYS) do
+    local list = advice[key]
+    if type(list) == "table" then
+      for index, row in ipairs(list) do
+        if type(row) == "table" then
+          local id = row.call or (key .. ":" .. tostring(row.id or row.recipe or index))
+          rows[id] = row
+          rows[id].key = rows[id].key or key
+        end
       end
-      minutes, gain = minutes or m, gain or g
     end
+  end
+  return rows
+end
+
+-- The plan's figures with the done calls taken out: minutes, gain, done,
+-- total (of plan calls). Nothing done: the plan's own mins and gain. The
+-- figures come from the plan's own rows, never from what the sheet shows.
+function L.PlanLeft(plan, advice, outcomes)
+  local order = type(plan.order) == "table" and plan.order or {}
+  local rows = L.AdviceRows(advice)
+  local minutes, gain = tonumber(plan.mins or plan.minutes), tonumber(plan.gain)
+  local doneM, doneG, done, sumM, sumG = 0, 0, 0, 0, 0
+  for _, id in ipairs(order) do
+    local row = rows[id] or {}
+    local m = tonumber(row.mins or row.minutes) or L.ACT_MINUTES[row.act or L.ADVICE_ACTS[row.key or "buy"]] or 0
+    local g = type(row.gain) == "number" and row.gain or 0
+    sumM, sumG = sumM + m, sumG + g
+    local o = type(outcomes) == "table" and outcomes[id]
+    if type(o) == "table" and (o.state == "done" or (o.state == nil and o.done)) then
+      done = done + 1
+      doneM, doneG = doneM + m, doneG + g
+    end
+  end
+  minutes = math.max(0, (minutes or sumM) - doneM)
+  gain = math.max(0, (gain or sumG) - doneG)
+  return minutes, gain, done, #order
+end
+
+-- "Plan · ~N min · +X · ~Y/h": the plan's figures less the done calls.
+-- Without a plan: "6 calls · ~12 min · +3g" over the open calls shown, holds
+-- and farming left out. nil when nothing is left.
+function L.CallsBrief(calls, plan, mode, advice, outcomes)
+  if plan then
+    local minutes, gain, done, total = L.PlanLeft(plan, advice, outcomes)
+    if total > 0 and done >= total then return nil end
     local text = "Plan"
     if minutes > 0 then text = text .. minsText(minutes) end
     if gain > 0 then text = text .. " \194\183 " .. L.Gain(gain) end

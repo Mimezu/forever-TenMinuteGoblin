@@ -121,6 +121,8 @@ TenMinuteGoblinData = {
     notes = { "short line", ... },                         -- at most 3 shown
     plans = { [1] = plan, [2] = plan, [3] = plan },        -- one plan per mode (the slider changes it live)
     plan = { order = { callId, ... }, mins, gain, gph },  -- the Goblin plan, used in mode 3 when plans[3] is absent
+    -- The brief shows the plan's own mins / gain / gph; once calls are done, their mins and
+    -- gain (from the plan's own rows, whatever the sheet shows) come off. All done: no brief.
     -- A plan drives the brief "Plan · ~N min · +X · ~Y/h" (login card, Today, tracker
     -- header); the tracker lists its order first, then "More n".
   },

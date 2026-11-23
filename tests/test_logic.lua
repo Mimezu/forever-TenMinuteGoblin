@@ -268,7 +268,7 @@ local planAdvice = { buy = { { id = 1, call = "a", gain = 100, mins = 1 }, { id 
   plan = { order = { "b", "zzz", "a" }, gph = 20000 } }
 local planCalls = L.Calls(planAdvice, now, nil, nil, 3)
 eq(L.CallsBrief(planCalls, nil, 3), "2 calls \194\183 ~2 min \194\183 +1s 50c", "no plan: holds and farm left out")
-eq(L.CallsBrief(planCalls, L.Plan(planAdvice, 3), 3), "Plan \194\183 ~2 min \194\183 +1s 50c \194\183 ~2g/h", "plan brief from its ordered calls")
+eq(L.CallsBrief(planCalls, L.Plan(planAdvice, 3), 3, planAdvice), "Plan \194\183 ~2 min \194\183 +1s 50c \194\183 ~2g/h", "plan brief from its own rows when it gives no figures")
 eq(L.CallsBrief(planCalls, { mins = 12, gain = 30000 }, 3), "Plan \194\183 ~12 min \194\183 +3g", "plan brief from its own figures")
 eq(L.CallsBrief(planCalls, L.Plan(planAdvice, 1), 1), "2 calls \194\183 ~2 min \194\183 +1s 50c", "plan ignored outside Goblin mode")
 -- one plan per mode
@@ -276,7 +276,7 @@ local perMode = { plans = { [1] = { order = { "a" }, mins = 1, gain = 100 }, [2]
 eq(L.Plan(perMode, 1).mins, 1, "Adventure plan"); eq(L.Plan(perMode, 2).mins, 2, "Detours plan"); eq(L.Plan(perMode, 3).mins, 30, "Goblin plan over the old field")
 eq(L.Plan({ plans = { ["2"] = { mins = 5 } } }, 2).mins, 5, "string keys read")
 eq(L.Plan({ plans = {}, plan = { mins = 9 } }, 3).mins, 9, "fallback to plan in Goblin mode"); eq(L.Plan({ plans = {}, plan = { mins = 9 } }, 1), nil, "no fallback in Adventure")
-eq(L.CallsBrief(planCalls, L.Plan(perMode, 1), 1), "Plan \194\183 ~1 min \194\183 +1s", "Adventure plan brief")
+eq(L.CallsBrief(planCalls, L.Plan(perMode, 1), 1, perMode), "Plan \194\183 ~1 min \194\183 +1s", "Adventure plan brief")
 eq(select(2, L.PlanOrder(planCalls, L.Plan(perMode, 2))), 2, "Detours order")
 local ordered, nPlan = L.PlanOrder(planCalls, L.Plan(planAdvice, 3))
 eq(nPlan, 2, "two plan calls"); eq(ordered[1].call, "b", "plan order first"); eq(ordered[2].call, "a", "then the next"); eq(#ordered, 3, "the rest follow, the hold left out")
@@ -438,11 +438,35 @@ local keptDone = L.Calls(holdAdvice, now, { s2 = { state = "done", done = now, t
 eq(#keptDone, 1, "a done call stays whatever keep says"); eq(keptDone[1].call, "s2", "the done one")
 local openOrder, nOrder = L.PlanOrder(kept, L.Plan(holdAdvice, 1))
 eq(#openOrder, 1, "holds are not tracker lines"); eq(nOrder, 1, "one plan call open")
-eq(L.CallsBrief(kept, L.Plan(holdAdvice, 1), 1), "Plan \194\183 ~1 min \194\183 +1s", "part of the plan shown: the brief sums what is left")
+eq(L.CallsBrief(kept, L.Plan(holdAdvice, 1), 1, holdAdvice, nil), "Plan \194\183 ~7 min \194\183 +7s 77c", "part of the plan hidden by keep: nothing done, the plan's own figures")
 local allOpen = L.Calls(holdAdvice, now, nil, nil, 1)
-eq(L.CallsBrief(allOpen, L.Plan(holdAdvice, 1), 1), "Plan \194\183 ~7 min \194\183 +7s 77c", "whole plan open: the plan's own figures")
-local noneOpen = L.Calls(holdAdvice, now, { s1 = { state = "done", done = now, t = now }, s2 = { state = "done", done = now, t = now } }, nil, 1)
-eq(L.CallsBrief(noneOpen, L.Plan(holdAdvice, 1), 1), nil, "plan all done: no brief")
-eq(L.CallsBrief(allOpen, { mins = 12, gain = 30000 }, 1), "Plan \194\183 ~12 min \194\183 +3g", "a plan without an order keeps its figures")
+eq(L.CallsBrief(allOpen, L.Plan(holdAdvice, 1), 1, holdAdvice), "Plan \194\183 ~7 min \194\183 +7s 77c", "whole plan open: the plan's own figures")
+local bothDone = { s1 = { state = "done", done = now, t = now }, s2 = { state = "done", done = now, t = now } }
+local noneOpen = L.Calls(holdAdvice, now, bothDone, nil, 1)
+eq(L.CallsBrief(noneOpen, L.Plan(holdAdvice, 1), 1, holdAdvice, bothDone), nil, "plan all done: no brief")
+eq(L.CallsBrief(allOpen, { mins = 12, gain = 30000 }, 1, holdAdvice), "Plan \194\183 ~12 min \194\183 +3g", "a plan without an order keeps its figures")
+-- 0.3.4: the plan's figures minus the done calls, from the plan's own rows (farm, visit and
+-- merchant rows the sheet does not show count too)
+local realish = {
+  buy = { { id = 10, call = "b1", gain = 10000, mins = 1 }, { id = 11, call = "b2", gain = 6000, mins = 1 } },
+  farm = { { id = 2772, call = "f1", gain = 30000, mins = 40, why = "Iron" } },
+  vendor = { { call = "v1", act = "visit", gain = 2600, mins = 8, npc = 5 } },
+  sell = { { id = 10, call = "p1", gain = 0, mins = 1 } },
+  plans = { [3] = { order = { "f1", "b1", "v1", "b2", "p1" }, mins = 55, gain = 48600, gph = 53800 },
+            [2] = { order = { "f1", "b1", "v1", "b2" }, mins = 55, gain = 48600 } },
+}
+-- the sheet hides farm and the visit (keep-filter / held items): the brief must not shrink
+local shownOnly = L.Calls(realish, now, nil, nil, 3, function(row, act) return act == "buy" end)
+eq(#shownOnly, 2, "only the buys are on the sheet")
+eq(L.CallsBrief(shownOnly, L.Plan(realish, 3), 3, realish, {}), "Plan \194\183 ~55 min \194\183 +4g 86s \194\183 ~5g 38s/h", "nothing done: the plan's own mins, gain and gph")
+eq(L.CallsBrief(shownOnly, L.Plan(realish, 2), 2, realish, {}), "Plan \194\183 ~55 min \194\183 +4g 86s", "Detours too")
+local oneDone = { b1 = { state = "done", done = now, t = now } }
+eq(L.CallsBrief(shownOnly, L.Plan(realish, 3), 3, realish, oneDone), "Plan \194\183 ~54 min \194\183 +3g 86s \194\183 ~5g 38s/h", "one buy done: its mins and gain come off the plan's figures")
+local farmDone = { f1 = { state = "done", done = now, t = now }, v1 = { state = "done", done = now, t = now } }
+eq(L.CallsBrief(shownOnly, L.Plan(realish, 3), 3, realish, farmDone), "Plan \194\183 ~7 min \194\183 +1g 60s \194\183 ~5g 38s/h", "farm and visit done though never shown: taken off too")
+local minutesLeft, gainLeft, doneN, totalN = L.PlanLeft(L.Plan(realish, 3), realish, farmDone)
+eq(minutesLeft, 7, "plan minutes left"); eq(gainLeft, 16000, "plan gain left"); eq(doneN, 2, "two done"); eq(totalN, 5, "five in the plan")
+eq(L.AdviceRows(realish).v1.act, "visit", "advice rows by call id"); eq(L.AdviceRows(realish)["sell:10"], nil, "rows with ids keep their ids")
+eq(next(L.AdviceRows(nil)), nil, "no advice, no rows")
 
 if fails == 0 then print("ok") else print(fails .. " failures"); os.exit(1) end
