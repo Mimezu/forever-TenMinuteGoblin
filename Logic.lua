@@ -592,6 +592,8 @@ function L.Calls(advice, now, outcomes, sessionStart, mode)
             ["until"] = row["until"],
             gain = row.gain,
             why = row.why,
+            note = row.note,
+            risk = row.risk,
             name = row.name,
             from = row.from,
             who = row.who,
@@ -792,29 +794,79 @@ function L.Net(gross)
   return math.floor(gross * L.AH_CUT)
 end
 
--- "6 calls · ~12 min · +3g" (open calls only, farming's per-hour gain left
--- out). nil without calls.
-function L.CallsBrief(calls)
+-- The analyser's plan: { order = { callId, ... }, mins, gain, gph }. Any
+-- field may be missing; sums fall back to the ordered calls.
+function L.Plan(advice)
+  local plan = type(advice) == "table" and advice.plan
+  return type(plan) == "table" and plan or nil
+end
+
+-- Open calls in the plan's order first, then the rest. Returns the list and
+-- how many are the plan's.
+function L.PlanOrder(calls, plan)
+  local open = {}
+  for _, call in ipairs(calls or {}) do
+    if call.done == nil then table.insert(open, call) end
+  end
+  local order = plan and type(plan.order) == "table" and plan.order or nil
+  if not order then return open, 0 end
+  local byId, out, used = {}, {}, {}
+  for _, call in ipairs(open) do byId[call.call] = call end
+  for _, id in ipairs(order) do
+    local call = byId[id]
+    if call and not used[id] then
+      used[id] = true
+      table.insert(out, call)
+    end
+  end
+  local n = #out
+  for _, call in ipairs(open) do
+    if not used[call.call] then table.insert(out, call) end
+  end
+  return out, n
+end
+
+local function minsText(minutes)
+  return " \194\183 ~" .. math.max(1, math.ceil(minutes)) .. " min"
+end
+
+-- "6 calls · ~12 min · +3g": open calls, holds and farming left out of the
+-- count and the sums (optional activities, not calls). In Goblin mode with a
+-- plan: "Plan · ~N min · +Xg · ~Y/h" from the plan (sums over its calls when
+-- it gives none). nil without calls.
+function L.CallsBrief(calls, plan, mode)
+  if L.Mode(mode) == 3 and plan then
+    local ordered, n = L.PlanOrder(calls, plan)
+    local minutes, gain = tonumber(plan.mins or plan.minutes), tonumber(plan.gain)
+    if minutes == nil or gain == nil then
+      local m, g = 0, 0
+      for i = 1, n do
+        m = m + (ordered[i].minutes or 0)
+        g = g + (type(ordered[i].gain) == "number" and ordered[i].gain or 0)
+      end
+      minutes, gain = minutes or m, gain or g
+    end
+    local text = "Plan"
+    if minutes > 0 then text = text .. minsText(minutes) end
+    if gain > 0 then text = text .. " \194\183 " .. L.Gain(gain) end
+    local gph = tonumber(plan.gph or plan.perHour or plan["g/h"])
+    if gph and gph > 0 then text = text .. " \194\183 ~" .. L.Money(gph) .. "/h" end
+    return text
+  end
   local n, gain, minutes = 0, 0, 0
   for _, call in ipairs(calls or {}) do
-    if call.done == nil then
+    if call.done == nil and call.key ~= "farm" and call.act ~= "hold" then
       n = n + 1
       minutes = minutes + (call.minutes or 0)
-      if call.key ~= "farm" then
-        gain = gain + (type(call.gain) == "number" and call.gain or 0)
-      end
+      gain = gain + (type(call.gain) == "number" and call.gain or 0)
     end
   end
   if n == 0 then
     return nil
   end
   local text = n .. (n == 1 and " call" or " calls")
-  if minutes > 0 then
-    text = text .. " \194\183 ~" .. math.max(1, math.ceil(minutes)) .. " min"
-  end
-  if gain > 0 then
-    text = text .. " \194\183 " .. L.Gain(gain)
-  end
+  if minutes > 0 then text = text .. minsText(minutes) end
+  if gain > 0 then text = text .. " \194\183 " .. L.Gain(gain) end
   return text
 end
 

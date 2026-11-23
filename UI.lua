@@ -267,6 +267,9 @@ local function CallModel(call)
   if call.why then sub = sub .. "  \194\183  " .. call.why end
   if call.where and call.act ~= "buy" then sub = sub .. "  \194\183  " .. call.where end
   local item = call.id and P.DataItem(call.id)
+  if call.note then sub = sub .. "  \194\183  " .. call.note end
+  local risk = call.risk or (item and item.risk)
+  if risk == "mid" or risk == "high" then sub = sub .. "  |cff808080risk " .. risk .. "|r" end
   local word, color
   if item and item.sells then word, color = SellsWord(item.sells) elseif call.id then word, color = SellsWord((P.Sells(call.id))) end
   return {
@@ -428,7 +431,7 @@ function UI.TodayView(page)
   local empty = P.Source() and "Nothing to do" or "Scan first"
   local plan = G.Mode() == 3 and L.PlanText(data and data.advice) or nil
   if plan then table.insert(rows, 1, { name = plan, section = true, icon = ICONS .. "INV_Misc_Map_01" }) end
-  return { title = (L.CallsBrief(mine) or "Today") .. "  \194\183  " .. Right(), rows = rows, empty = empty,
+  return { title = (L.CallsBrief(mine, L.Plan(data and data.advice), G.Mode()) or "Today") .. "  \194\183  " .. Right(), rows = rows, empty = empty,
     action = not P.Source() and { label = "Scan", fn = G.StartScan } or nil }
 end
 
@@ -822,7 +825,7 @@ local function BuildTracker()
     local hover = line:CreateTexture(nil, "HIGHLIGHT")
     hover:SetAllPoints()
     hover:SetColorTexture(1, 0.7, 0.2, 0.1)
-    line:SetScript("OnClick", function(self) if self.call then G.DoCall(self.call) end end)
+    line:SetScript("OnClick", function(self) if self.call then G.DoCall(self.call) else UI.Open("today") end end)
     tracker.lines[i] = line
   end
   tracker.known = {}
@@ -868,10 +871,13 @@ function UI.Tracker(afterCelebration)
     return
   end
   local mine = G.Calls()
-  local open = {}
-  for _, call in ipairs(mine) do if call.done == nil then table.insert(open, call) end end
+  local data = P.Data()
+  local plan = L.Plan(data and data.advice)
+  local open, nPlan = L.PlanOrder(mine, plan)
+  if G.Mode() ~= 3 then nPlan = 0 end
   local known = tracker.known
-  tracker.header.label:SetText("Goblin \194\183 " .. #open .. " open")
+  local brief = L.CallsBrief(mine, plan, G.Mode())
+  tracker.header.label:SetText(brief and ("Goblin \194\183 " .. brief) or ("Goblin \194\183 " .. #open .. " open"))
   tracker.fold.icon:SetTexCoord(settings.trackerCollapsed and 0 or 1, settings.trackerCollapsed and 1 or 0, 0, 1)
   if settings.trackerCollapsed then
     for _, line in ipairs(tracker.lines) do line:Hide() end
@@ -888,9 +894,12 @@ function UI.Tracker(afterCelebration)
       if call.done ~= nil and known[call.call] then celebrating = call break end
     end
   end
+  -- the plan's calls, then one "More n" line for the rest
+  local limit = (nPlan > 0 and nPlan < #open) and math.min(nPlan, MAX_LINES - 1) or MAX_LINES
   local shown = 0
   for i, line in ipairs(tracker.lines) do
-    local call = open[i]
+    local call = i <= limit and open[i] or nil
+    local more = (not call) and i == limit + 1 and #open > limit and (#open - limit) or nil
     if celebrating and i == 1 then
       Celebrate(line, L.TrackerLine(celebrating, celebrating.id and G.ItemName(celebrating.id)))
       line.call = nil
@@ -900,6 +909,14 @@ function UI.Tracker(afterCelebration)
       S.Color(line.text, S.GOLD)
       line.tick:Hide(); line.dot:Show()
       line.call = call
+      line:SetAlpha(1)
+      line:Show()
+      shown = shown + 1
+    elseif more then
+      line.text:SetText("More " .. more)
+      S.Color(line.text, S.DIM)
+      line.tick:Hide(); line.dot:Hide()
+      line.call = nil
       line:SetAlpha(1)
       line:Show()
       shown = shown + 1
@@ -942,7 +959,7 @@ function UI.Briefing()
   local data = P.Data()
   if not data then return end
   local mine = G.Calls()
-  local brief = L.CallsBrief(mine)
+  local brief = L.CallsBrief(mine, L.Plan(data.advice), G.Mode())
   local notes = L.Notes(data.advice)
   if not brief and #notes == 0 then return end
   if not toast then

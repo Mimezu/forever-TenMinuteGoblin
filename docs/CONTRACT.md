@@ -99,7 +99,8 @@ TenMinuteGoblinData = {
     sell = {...}, hold = {...}, buy = {...}, vendor = {...}, craft = {...}, farm = {...},
     learn = {...},                                         -- optional; learn calls may also ride in craft
     notes = { "short line", ... },                         -- at most 3 shown
-    plan = { gph = copper per hour },                      -- shown on Today in Goblin mode: "Plan · ~X/h"
+    plan = { order = { callId, ... }, mins, gain, gph },  -- Goblin mode: brief "Plan · ~N min · +X · ~Y/h",
+                                                           -- tracker shows order first, then "More n"
   },
   vendors = { [npcID] = { gain, items = { itemID, ... }, why, tier } },
 }
@@ -109,7 +110,9 @@ A row of an advice list (a call):
 `{ call = id, act, id = itemID, recipe, name, qty, price, until, tier = 1|2|3, mins, gain,
 why, note, who = charKey, where = "AH" | vendor and zone, hold = "sell later", from = buy callId }`.
 `act`: buy, post, hold, craft, visit, farm, vendor, learn ("Get"), mail ("Send"). Missing
-`act` means the list's verb; missing `tier` means 1. `test = true` marks a niche probe
+`act` means the list's verb; missing `tier` means 1. `note` ("If you have") and `risk`
+("mid" | "high", also read from the item) show in small text. Farm and hold rows never
+count in the brief's calls, minutes or gain. `test = true` marks a niche probe
 (shown with a "Try" tag; `act = "test"` is read as a post probe). `mins` overrides the
 addon's per-act minutes (buy 0.3, post 0.2, craft 1, visit 3, farm 10, vendor 1, learn 2).
 Holds never use the mode's call cap (Adventure 4, Detours 8); they show as one "Hold n" line.

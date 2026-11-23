@@ -261,10 +261,24 @@ local actable, holds = L.SplitHolds(heldCalls)
 eq(#actable, 2, "two actionable"); eq(#holds, 5, "five holds")
 eq(L.TrackerLine({ key = "buy", act = "buy", qty = 20, price = 900 }, "Mithril Bar"), "Buy 20 Mithril Bar \194\183 \226\137\164 9s", "tracker line")
 eq(L.TrackerLine({ key = "vendor", act = "visit", name = "Kazan" }), "Visit Kazan", "tracker visit line")
-eq(L.CallsBrief(calls), "3 calls \194\183 ~12 min \194\183 +12s", "calls brief leaves farming's per-hour gain out")
+eq(L.CallsBrief(calls), "2 calls \194\183 ~2 min \194\183 +12s", "calls brief leaves farming out of the count and sums")
+local planAdvice = { buy = { { id = 1, call = "a", gain = 100, mins = 1 }, { id = 2, call = "b", gain = 50, mins = 1 } },
+  hold = { { id = 3, call = "h", gain = 900 } }, farm = { { id = 4, call = "f", gain = 50000, mins = 60 } },
+  plan = { order = { "b", "zzz", "a" }, gph = 20000 } }
+local planCalls = L.Calls(planAdvice, now, nil, nil, 3)
+eq(L.CallsBrief(planCalls, nil, 3), "2 calls \194\183 ~2 min \194\183 +1s 50c", "no plan: holds and farm left out")
+eq(L.CallsBrief(planCalls, L.Plan(planAdvice), 3), "Plan \194\183 ~2 min \194\183 +1s 50c \194\183 ~2g/h", "plan brief from its ordered calls")
+eq(L.CallsBrief(planCalls, { mins = 12, gain = 30000 }, 3), "Plan \194\183 ~12 min \194\183 +3g", "plan brief from its own figures")
+eq(L.CallsBrief(planCalls, L.Plan(planAdvice), 1), "2 calls \194\183 ~2 min \194\183 +1s 50c", "plan ignored outside Goblin mode")
+local ordered, nPlan = L.PlanOrder(planCalls, L.Plan(planAdvice))
+eq(nPlan, 2, "two plan calls"); eq(ordered[1].call, "b", "plan order first"); eq(ordered[2].call, "a", "then the next"); eq(#ordered, 4, "the rest follow")
+eq(select(2, L.PlanOrder(planCalls, nil)), 0, "no plan, no order")
+eq(L.Plan({}), nil, "no plan table")
 calls = L.Calls(d.advice, now, { c1 = { state = "done", done = now - 100, t = now - 100, paid = 0 } })
 eq(L.CallsBrief({}), nil, "no calls brief")
 eq(L.CallsBrief({ { gain = 0 } }), "1 call", "one call no gain")
+eq(L.Calls({ buy = { { id = 1, call = "n", note = "If you have", risk = "high" } } }, now)[1].risk, "high", "risk read")
+eq(L.Calls({ buy = { { id = 1, call = "n", note = "If you have" } } }, now)[1].note, "If you have", "note read")
 -- Pass and Later
 local outcomes = {}
 L.SetCallState(outcomes, "c2", "pass", now)
