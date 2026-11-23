@@ -11,7 +11,13 @@ for a random-suffix green.
 TenMinuteGoblinDB = {
   version = 1,
   mode = 1 | 2 | 3,                 -- Adventure / Detours / Goblin (account-wide)
-  settings = { showUnproven = bool, briefing = bool, tooltip = bool, debug = bool },
+  settings = { showUnproven = bool, briefing = bool, tooltip = bool, debug = bool,
+               tracker = bool (default true), trackerCombat = bool (hide in combat, default true),
+               trackerCollapsed = bool, trackerPoint = { point, nil, relPoint, x, y } },
+
+  seen = {                          -- every call shown to the player, 14 days (the day list)
+    [callId] = { t = first shown, name, act, key = advice list, qty, price, gain, id = itemID, who },
+  },
 
   chars = {                         -- per character, key = "name-lastname" lowercased
     ["alberich-lastname"] = {       -- (Forever puts the last name in the realm slot;
@@ -56,8 +62,12 @@ TenMinuteGoblinDB = {
 
   calls = {                         -- the one call-state store (account-wide), 90 days
     [callId] = { state = "done" | "pass" | "later", t, done = t | nil,
-      id = itemID, qty, paid = copper, got = copper, from = buy callId, sold = t, soldQty },
+      id = itemID, qty, paid = copper,
+      got = gross sale copper, gross = the same, net = gross after the 5% cut (the analyser uses net),
+      from = buy callId, sold = t, soldQty },
   },
+  -- Pass hides that call id for good (the analyser reissues a new id after its
+  -- cooldown). Later hides it for the session. "Show again" deletes the outcome.
 
   money = {
     chars = { [charKey] = {         -- per character; the page sums them for "All"
@@ -82,11 +92,14 @@ TenMinuteGoblinData = {
             vendorRatio, flipMinGain, merchantMinGain, craftMinProfit, craftMargin,
             holdBelow, postAbove, fastCoverage },          -- any subset; the rest falls back
   budget = copper,
+  budgets = {...}, conf = {...}, weights = {...},          -- read through, not used yet
   items = { [itemID] = { usual, now, low, high, q, days, sold, sells = "fast"|"slow", trend,
                          post, floor, best, risk, held, note } },
   advice = {
     sell = {...}, hold = {...}, buy = {...}, vendor = {...}, craft = {...}, farm = {...},
+    learn = {...},                                         -- optional; learn calls may also ride in craft
     notes = { "short line", ... },                         -- at most 3 shown
+    plan = { gph = copper per hour },                      -- shown on Today in Goblin mode: "Plan · ~X/h"
   },
   vendors = { [npcID] = { gain, items = { itemID, ... }, why, tier } },
 }
@@ -96,7 +109,10 @@ A row of an advice list (a call):
 `{ call = id, act, id = itemID, recipe, name, qty, price, until, tier = 1|2|3, mins, gain,
 why, note, who = charKey, where = "AH" | vendor and zone, hold = "sell later", from = buy callId }`.
 `act`: buy, post, hold, craft, visit, farm, vendor, learn ("Get"), mail ("Send"). Missing
-`act` means the list's verb; missing `tier` means 1.
+`act` means the list's verb; missing `tier` means 1. `test = true` marks a niche probe
+(shown with a "Try" tag; `act = "test"` is read as a post probe). `mins` overrides the
+addon's per-act minutes (buy 0.3, post 0.2, craft 1, visit 3, farm 10, vendor 1, learn 2).
+Holds never use the mode's call cap (Adventure 4, Detours 8); they show as one "Hold n" line.
 
 Live data wins while the auction house is open; otherwise the fresher of Auctionator's
 scan and `updated` wins (the data addon only under 3 h old).
@@ -105,4 +121,7 @@ scan and `updated` wins (the data addon only under 3 h old).
 
 - `VendorMark(npcID)` → nil or `{ gain, items, why }` (npcID number or string).
 - `OnMarksChanged(fn)`: fn() when prices, merchants or the mode change.
-- `Mode()` → 1 | 2 | 3. `Open(page)`, `Toggle(page)`: today, deals, vendor, ledger, money.
+- `Mode()` → 1 | 2 | 3. `ModeStep(±1)`. `Open(page)`, `Toggle(page)`: today, deals, vendor, ledger, money.
+- `Tracker()`: redraw the on-screen call tracker. `ShowAgain(callId)`: a passed or delayed call back.
+- Key bindings (Bindings.xml, category AddOns): Goblin window, Mode up, Mode down, Call tracker.
+  Bind them to the pad's bumpers for the mode.

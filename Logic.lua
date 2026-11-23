@@ -527,15 +527,16 @@ function L.ReadData(data, now)
   }
 end
 
-L.ADVICE_KEYS = { "sell", "hold", "buy", "vendor", "craft", "farm" }
-L.ADVICE_LABELS = { sell = "Sell", hold = "Hold", buy = "Buy", vendor = "Vendor", craft = "Craft", farm = "Farm" }
+L.ADVICE_KEYS = { "sell", "hold", "buy", "vendor", "craft", "farm", "learn" }
+L.ADVICE_LABELS = { sell = "Sell", hold = "Hold", buy = "Buy", vendor = "Vendor", craft = "Craft", farm = "Farm", learn = "Learn" }
 -- The verb a list implies when a row has no act of its own.
-L.ADVICE_ACTS = { sell = "post", hold = "hold", buy = "buy", vendor = "vendor", craft = "craft", farm = "farm" }
+L.ADVICE_ACTS = { sell = "post", hold = "hold", buy = "buy", vendor = "vendor", craft = "craft", farm = "farm", learn = "learn" }
 L.ACT_WORDS = { buy = "Buy", post = "Post", hold = "Hold", craft = "Craft", visit = "Visit", farm = "Farm", vendor = "Vendor",
-  learn = "Get", mail = "Send" }
+  learn = "Get", mail = "Send", test = "Try" }
 
--- Minutes a call takes, by act (the briefing's estimate).
-L.ACT_MINUTES = { buy = 2, post = 2, hold = 0, craft = 3, visit = 5, farm = 10, vendor = 2, learn = 5, mail = 2 }
+-- Minutes a call takes, by act: the analyser's figures (`mins` is normally
+-- on the row anyway).
+L.ACT_MINUTES = { buy = 0.3, post = 0.2, hold = 0, craft = 1, visit = 3, farm = 10, vendor = 1, learn = 2, mail = 1 }
 
 -- Goblin mode: 1 Adventure (a few calls on the way), 2 Detours, 3 Goblin
 -- (everything). Calls carry tier 1..3 (missing = 1); a mode shows calls
@@ -568,6 +569,10 @@ function L.Calls(advice, now, outcomes, sessionStart, mode)
     if type(list) == "table" then
       for index, row in ipairs(list) do
         if type(row) == "table" and (row["until"] == nil or now == nil or row["until"] > now) then
+          -- a niche probe: a normal act with test = true ("test" as an act is an alias)
+          local act = row.act or L.ADVICE_ACTS[key]
+          local test = row.test == true or act == "test"
+          if act == "test" then act = (key == "sell") and "post" or "post" end
           local id = row.call or (key .. ":" .. tostring(row.id or row.recipe or index))
           local outcome = type(outcomes[id]) == "table" and outcomes[id] or nil
           local state = outcome and (outcome.state or (outcome.done and "done")) or nil
@@ -580,7 +585,8 @@ function L.Calls(advice, now, outcomes, sessionStart, mode)
             recipe = row.recipe,
             call = id,
             key = key,
-            act = row.act or L.ADVICE_ACTS[key],
+            act = act,
+            test = test or nil,
             qty = row.qty,
             price = row.price,
             ["until"] = row["until"],
@@ -592,7 +598,7 @@ function L.Calls(advice, now, outcomes, sessionStart, mode)
             where = row.where,
             hold = row.hold,
             tier = tonumber(row.tier) or 1,
-            minutes = tonumber(row.mins or row.minutes) or L.ACT_MINUTES[row.act or L.ADVICE_ACTS[key]] or 2,
+            minutes = tonumber(row.mins or row.minutes) or L.ACT_MINUTES[act] or 1,
             state = state,
             done = state == "done" and (outcome.done or outcome.t) or nil,
             order = index,
@@ -602,20 +608,23 @@ function L.Calls(advice, now, outcomes, sessionStart, mode)
       end
     end
   end
-  -- Open calls first; farming (gain per hour) after the market calls.
+  -- Open calls first; holds after the actionable ones; farming (gain per
+  -- hour) after the market calls.
   table.sort(calls, function(a, b)
     if (a.done ~= nil) ~= (b.done ~= nil) then return a.done == nil end
+    if (a.act == "hold") ~= (b.act == "hold") then return a.act ~= "hold" end
     if (a.key == "farm") ~= (b.key == "farm") then return a.key ~= "farm" end
     local ga, gb = a.gain or 0, b.gain or 0
     if ga ~= gb then return ga > gb end
     if a.key ~= b.key then return a.key < b.key end
     return a.order < b.order
   end)
+  -- The cap counts actionable calls; holds ride along (shown as one line).
   local cap = mode ~= nil and L.MODE_CAP[L.Mode(mode)] or nil
   if cap then
     local kept, open = {}, 0
     for _, call in ipairs(calls) do
-      if call.done ~= nil then
+      if call.done ~= nil or call.act == "hold" then
         table.insert(kept, call)
       elseif open < cap then
         open = open + 1
@@ -625,6 +634,29 @@ function L.Calls(advice, now, outcomes, sessionStart, mode)
     calls = kept
   end
   return calls
+end
+
+-- Open holds apart from the rest: actionable, holds.
+function L.SplitHolds(calls)
+  local act, holds = {}, {}
+  for _, call in ipairs(calls or {}) do
+    if call.act == "hold" and call.done == nil then table.insert(holds, call) else table.insert(act, call) end
+  end
+  return act, holds
+end
+
+-- "Try" on a niche probe.
+function L.CallTag(call)
+  return call and call.test and "Try" or nil
+end
+
+-- The analyser's plan line for Goblin mode: "Plan · ~1g 20s/h" or nil.
+function L.PlanText(advice)
+  local plan = type(advice) == "table" and advice.plan
+  if type(plan) ~= "table" then return nil end
+  local gph = tonumber(plan.gph or plan.perHour or plan["g/h"])
+  if not gph or gph <= 0 then return nil end
+  return "Plan \194\183 ~" .. L.Money(gph) .. "/h"
 end
 
 -- Calls for this character first; calls for another (`who`) apart.
@@ -640,7 +672,8 @@ function L.SplitCalls(calls, me)
   return mine, others
 end
 
--- "Buy 20 · ≤ 9s", "Post 12 · 4s 50c", "Craft 5", "Visit", "Hold", "Get"
+-- "Buy 20 · ≤ 9s", "Post 12 · 4s 50c", "Craft 5", "Visit", "Hold", "Get",
+-- "Try 2 · post 45s" (a niche probe)
 function L.CallText(call)
   local word = L.ACT_WORDS[call.act] or L.ACT_WORDS[L.ADVICE_ACTS[call.key] or "buy"] or "Do"
   local text = word
@@ -648,10 +681,115 @@ function L.CallText(call)
     text = text .. " " .. call.qty
   end
   if type(call.price) == "number" and call.price > 0 then
-    local sep = (call.act == "buy") and " \194\183 \226\137\164 " or " \194\183 "
+    local sep = (call.act == "buy") and " \194\183 \226\137\164 " or (call.act == "test") and " \194\183 post " or " \194\183 "
     text = text .. sep .. L.Money(call.price)
   end
   return text
+end
+
+-- One tracker line: "Buy 20 Mithril Bar · ≤ 9s"
+function L.TrackerLine(call, name)
+  local word = L.ACT_WORDS[call.act] or L.ACT_WORDS[L.ADVICE_ACTS[call.key] or "buy"] or "Do"
+  local text = word
+  if type(call.qty) == "number" and call.qty > 0 then text = text .. " " .. call.qty end
+  name = name or call.name
+  if name then text = text .. " " .. name end
+  if type(call.price) == "number" and call.price > 0 then
+    text = text .. " \194\183 " .. ((call.act == "buy") and "\226\137\164 " or "") .. L.Money(call.price)
+  end
+  return text
+end
+
+-- Local midnight before `now`.
+function L.DayStart(now, dateFn)
+  dateFn = dateFn or date or os.date
+  local t = dateFn("*t", now)
+  return now - ((t.hour or 0) * 3600 + (t.min or 0) * 60 + (t.sec or 0))
+end
+
+-- The calls shown to the player, remembered: seen[callId] = { t = first
+-- shown, name, act, key, qty, price, gain, id }. Returns how many are new.
+function L.Seen(seen, calls, now)
+  if type(seen) ~= "table" then return 0 end
+  local new = 0
+  for _, call in ipairs(calls or {}) do
+    if call.call and not seen[call.call] then
+      seen[call.call] = { t = now, name = call.name, act = call.act, key = call.key, qty = call.qty, price = call.price,
+        gain = call.gain, id = call.id, who = call.who }
+      new = new + 1
+    end
+  end
+  return new
+end
+
+function L.PruneSeen(seen, now, days)
+  if type(seen) ~= "table" then return seen end
+  local cutoff = now - (days or 14) * L.DAY
+  for id, s in pairs(seen) do
+    if type(s) ~= "table" or (s.t or 0) < cutoff then seen[id] = nil end
+  end
+  return seen
+end
+
+L.GROUPS = { "open", "done", "later", "pass", "expired" }
+L.GROUP_LABELS = { open = "Open", done = "Done", later = "Later", pass = "Passed", expired = "Expired" }
+
+-- The day's calls, grouped. current = { [callId] = call } (every call the
+-- analyser still issues, any tier). A call seen since dayStart is open while
+-- the analyser still issues it and the player left it; done / later / pass
+-- by its outcome; expired when it is gone or past `until`.
+-- Returns { open = { entry }, ... } with entry = { call, info, outcome, state }.
+function L.GroupCalls(seen, outcomes, current, now, dayStart)
+  local groups = {}
+  for _, g in ipairs(L.GROUPS) do groups[g] = {} end
+  outcomes = outcomes or {}
+  current = current or {}
+  for callId, info in pairs(seen or {}) do
+    if type(info) == "table" and (info.t or 0) >= (dayStart or 0) then
+      local o = outcomes[callId]
+      local state = type(o) == "table" and (o.state or (o.done and "done")) or nil
+      local live = current[callId]
+      local expired = live == nil or (live["until"] ~= nil and now ~= nil and live["until"] <= now)
+      local group = state or (expired and "expired") or "open"
+      table.insert(groups[group], { call = callId, info = info, outcome = type(o) == "table" and o or nil, state = group,
+        live = live })
+    end
+  end
+  for _, list in pairs(groups) do
+    table.sort(list, function(a, b)
+      local ga, gb = a.info.gain or 0, b.info.gain or 0
+      if ga ~= gb then return ga > gb end
+      return (a.info.name or a.call) < (b.info.name or b.call)
+    end)
+  end
+  return groups
+end
+
+-- Past days, newest first: { { day = start, label = "Yesterday" | "3 days ago",
+-- seen = n, done = n, pass = n, later = n } } over the last `days` (7).
+function L.History(seen, outcomes, now, dayStart, days, labelFn)
+  local out = {}
+  outcomes = outcomes or {}
+  for back = 1, days or 7 do
+    local start = dayStart - back * L.DAY
+    local row = { day = start, back = back, label = back == 1 and "Yesterday" or (back .. " days ago"), seen = 0, done = 0, pass = 0, later = 0 }
+    for callId, info in pairs(seen or {}) do
+      if type(info) == "table" and (info.t or 0) >= start and (info.t or 0) < start + L.DAY then
+        row.seen = row.seen + 1
+        local o = outcomes[callId]
+        local state = type(o) == "table" and (o.state or (o.done and "done")) or nil
+        if state and row[state] then row[state] = row[state] + 1 end
+      end
+    end
+    if row.seen > 0 then table.insert(out, row) end
+  end
+  return out
+end
+
+-- Net after the auction house cut.
+function L.Net(gross)
+  if type(gross) ~= "number" then return nil end
+  return math.floor(gross * L.AH_CUT)
 end
 
 -- "6 calls · ~12 min · +3g" (open calls only, farming's per-hour gain left
@@ -672,7 +810,7 @@ function L.CallsBrief(calls)
   end
   local text = n .. (n == 1 and " call" or " calls")
   if minutes > 0 then
-    text = text .. " \194\183 ~" .. minutes .. " min"
+    text = text .. " \194\183 ~" .. math.max(1, math.ceil(minutes)) .. " min"
   end
   if gain > 0 then
     text = text .. " \194\183 " .. L.Gain(gain)
@@ -707,12 +845,13 @@ function L.CallsProfit(outcomes, fromTime)
   local total, n = 0, 0
   for _, o in pairs(outcomes or {}) do
     if type(o) == "table" and (o.state == "done" or o.state == nil) and type(o.done) == "number" and (fromTime == nil or o.done >= fromTime) then
+      local net = o.net or (o.got and L.Net(o.got)) or nil
       if type(o.from) == "string" then
         local buy = outcomes[o.from]
-        total = total + (o.got or 0) - (type(buy) == "table" and buy.paid or 0)
+        total = total + (net or 0) - (type(buy) == "table" and buy.paid or 0)
         n = n + 1
-      elseif type(o.got) == "number" then
-        total = total + o.got - (o.paid or 0)
+      elseif net then
+        total = total + net - (o.paid or 0)
         n = n + 1
       end
     end

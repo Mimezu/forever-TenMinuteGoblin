@@ -250,7 +250,18 @@ eq(L.CallText(calls[1]), "Buy 20 \194\183 \226\137\164 6s", "buy call text")
 eq(L.CallText(calls[#calls]), "Post 12 \194\183 14s 50c", "post call text")
 eq(L.CallText({ key = "craft", qty = 5 }), "Craft 5", "craft call text")
 eq(L.CallText({ key = "vendor", act = "visit" }), "Visit", "visit call text")
-eq(L.CallsBrief(calls), "3 calls \194\183 ~15 min \194\183 +12s", "calls brief leaves farming's per-hour gain out")
+local probe = L.Calls({ sell = { { id = 1, act = "post", test = true, qty = 2, price = 4500, call = "p1" }, { id = 2, act = "test", qty = 1, price = 100, call = "p2" } } }, now)
+eq(probe[1].test, true, "test flag read"); eq(probe[2].act, "post", "act test is a post alias"); eq(probe[2].test, true, "alias flags the probe")
+eq(L.CallText(probe[1]), "Post 2 \194\183 45s", "probe reads as a post"); eq(L.CallTag(probe[1]), "Try", "probe tag"); eq(L.CallTag(calls[1]), nil, "no tag on a plain call")
+eq(L.PlanText({ plan = { gph = 12000 } }), "Plan \194\183 ~1g 20s/h", "plan line"); eq(L.PlanText({}), nil, "no plan")
+local heldCalls = L.Calls({ hold = { { id = 1, call = "h1" }, { id = 2, call = "h2" }, { id = 3, call = "h3" }, { id = 4, call = "h4" }, { id = 5, call = "h5" } },
+  buy = { { id = 6, call = "b1", gain = 1 }, { id = 7, call = "b2", gain = 2 } } }, now, nil, nil, 1)
+eq(#heldCalls, 7, "holds do not use Adventure's cap slots"); eq(heldCalls[1].call, "b2", "actionable before holds")
+local actable, holds = L.SplitHolds(heldCalls)
+eq(#actable, 2, "two actionable"); eq(#holds, 5, "five holds")
+eq(L.TrackerLine({ key = "buy", act = "buy", qty = 20, price = 900 }, "Mithril Bar"), "Buy 20 Mithril Bar \194\183 \226\137\164 9s", "tracker line")
+eq(L.TrackerLine({ key = "vendor", act = "visit", name = "Kazan" }), "Visit Kazan", "tracker visit line")
+eq(L.CallsBrief(calls), "3 calls \194\183 ~12 min \194\183 +12s", "calls brief leaves farming's per-hour gain out")
 calls = L.Calls(d.advice, now, { c1 = { state = "done", done = now - 100, t = now - 100, paid = 0 } })
 eq(L.CallsBrief({}), nil, "no calls brief")
 eq(L.CallsBrief({ { gain = 0 } }), "1 call", "one call no gain")
@@ -267,7 +278,7 @@ L.SetCallState(outcomes, "c2", "done", now, { paid = 12000, qty = 20 })
 eq(outcomes.c2.done, now, "done time"); eq(outcomes.c2.paid, 12000, "done extra saved")
 eq(L.SetCallState(nil, "x", "done", now), nil, "set state without store")
 local profit2 = L.CallsProfit({ a = { state = "pass", t = now }, b = { state = "done", done = now, paid = 100, got = 300 } })
-eq(profit2, 200, "passed calls do not count as profit")
+eq(profit2, 185, "passed calls do not count as profit")
 -- A flip: buy call held, then a sell call linked with from
 local flipOut = {}
 L.SetCallState(flipOut, "b1", "done", now - 86400, { id = 7966, paid = 12000, qty = 20 })
@@ -278,11 +289,42 @@ eq(L.CallsProfit(flipOut), 0, "a buy alone is not profit yet")
 L.SetCallState(flipOut, "s1", "done", now, { from = "b1", got = 27000, qty = 20 })
 flipOut.b1.sold = now
 eq(#L.Holding(flipOut), 0, "sold: nothing held")
-eq(L.CallsProfit(flipOut), 15000, "flip profit = got - the buy's paid")
+eq(L.CallsProfit(flipOut), 25650 - 12000, "flip profit = net - the buy's paid")
 eq(L.HeldFor(flipOut, 7966), nil, "sold item no longer held")
 local profit, n = L.CallsProfit({ a = { done = now, paid = 1000, got = 1500 }, b = { done = now - 10 * 86400, paid = 100, got = 50 }, c = { done = now } }, now - 7 * 86400)
-eq(profit, 500, "calls profit this week"); eq(n, 1, "calls counted")
+eq(profit, 425, "calls profit this week is net of the cut"); eq(n, 1, "calls counted")
+eq(L.CallsProfit({ a = { done = now, paid = 1000, gross = 1500, net = 1425 } }), 425, "stored net wins")
+eq(L.Net(1500), 1425, "net"); eq(L.Net(nil), nil, "net nil")
 eq(#L.Calls(nil, now), 0, "calls nil empty")
+
+-- The day's calls: seen, grouped, history
+local dayStart = L.DayStart(now, os.date)
+eq(dayStart <= now and now - dayStart < 86400, true, "day start is today's midnight")
+local seen = {}
+local shown = L.Calls(d.advice, now, nil, nil, 3)
+eq(L.Seen(seen, shown, now), 6, "six calls remembered"); eq(L.Seen(seen, shown, now), 0, "nothing new the second time")
+eq(seen.c2.name == nil and seen.c2.act == "buy" and seen.c2.qty == 20, true, "seen keeps the call's words")
+seen.old = { t = now - 20 * 86400, act = "buy" }
+seen.yday = { t = dayStart - 3600, act = "buy", gain = 5 }
+local dayOut = {}
+L.SetCallState(dayOut, "c2", "done", now, { paid = 100 })
+L.SetCallState(dayOut, "c4", "pass", now)
+L.SetCallState(dayOut, "c5", "later", now)
+L.SetCallState(dayOut, "yday", "done", dayStart - 1800)
+local currentCalls = {}
+for _, c in ipairs(L.Calls(d.advice, nil, nil, nil, 3)) do currentCalls[c.call] = c end
+currentCalls["c1"] = nil -- the analyser dropped the sell call
+local groups = L.GroupCalls(seen, dayOut, currentCalls, now, dayStart)
+eq(#groups.done, 1, "one done today"); eq(groups.done[1].call, "c2", "the done one")
+eq(#groups.pass, 1, "one passed"); eq(#groups.later, 1, "one later")
+eq(#groups.expired, 1, "dropped call is expired"); eq(groups.expired[1].call, "c1", "the dropped one")
+eq(#groups.open, 2, "farm and craft still open")
+eq(groups.open[1].call, "farm:3858", "open sorted by gain")
+local history = L.History(seen, dayOut, now, dayStart, 7)
+eq(#history, 1, "one past day with calls"); eq(history[1].label, "Yesterday", "yesterday"); eq(history[1].seen, 1, "seen yesterday"); eq(history[1].done, 1, "done yesterday")
+L.PruneSeen(seen, now, 14)
+eq(seen.old, nil, "old seen pruned"); eq(seen.yday ~= nil, true, "yesterday kept")
+eq(L.Seen(nil, shown, now), 0, "seen without a store")
 
 -- Rules from the analyser
 local rules = L.RulesFrom({ cut = 0.95, minGain = 700, buyRatio = 0.6, vendorRatio = 2.5, odd = 3, bad = "x" })
@@ -295,6 +337,8 @@ local mine, others = L.SplitCalls({ { call = "a" }, { call = "b", who = "alberic
 eq(#mine, 2, "my calls"); eq(#others, 1, "other character's calls"); eq(others[1].call, "c", "the alt's call")
 eq(L.CallText({ key = "buy", act = "learn", price = 5000 }), "Get \194\183 50s", "learn call text")
 eq(L.Calls({ buy = { { id = 1, mins = 7, call = "m" } } }, now)[1].minutes, 7, "mins read")
+eq(L.Calls({ craft = { { id = 1, act = "learn", where = "Orgrimmar", call = "l" } } }, now)[1].act, "learn", "learn call in craft")
+eq(L.Calls({ learn = { { id = 1, call = "l2" } } }, now)[1].act, "learn", "learn list implies the act")
 
 -- Inventory, sales, misc -------------------------------------------------------
 local inv = { bags = { [3860] = 20 }, bank = { [3860] = 5 }, mail = {}, auctions = { [3860] = { n = 10, price = 1400 } } }

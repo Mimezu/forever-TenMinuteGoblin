@@ -1,0 +1,14 @@
+<Bindings>
+    <Binding name="TENMINUTEGOBLIN_TOGGLE" header="TENMINUTEGOBLIN" category="ADDONS">
+        TenMinuteGoblin.Toggle()
+    </Binding>
+    <Binding name="TENMINUTEGOBLIN_MODE_UP" category="ADDONS">
+        TenMinuteGoblin.ModeStep(1)
+    </Binding>
+    <Binding name="TENMINUTEGOBLIN_MODE_DOWN" category="ADDONS">
+        TenMinuteGoblin.ModeStep(-1)
+    </Binding>
+    <Binding name="TENMINUTEGOBLIN_TRACKER" category="ADDONS">
+        TenMinuteGoblin.DB().settings.tracker = not TenMinuteGoblin.DB().settings.tracker; TenMinuteGoblin.Tracker()
+    </Binding>
+</Bindings>

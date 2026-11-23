@@ -59,11 +59,14 @@ local function InitDB()
   db = TenMinuteGoblinDB
   db.version = 1
   db.mode = L.Mode(db.mode)
-  Ensure(db, "settings", "chars", "merchants", "visited", "calls", "money", "sales", "salesByName", "mailSeen")
+  Ensure(db, "settings", "chars", "merchants", "visited", "calls", "money", "sales", "salesByName", "mailSeen", "seen")
+  L.PruneSeen(db.seen, Now(), 14)
   Ensure(db.money, "chars", "flips")
   if db.settings.showUnproven == nil then db.settings.showUnproven = false end
   if db.settings.briefing == nil then db.settings.briefing = true end
   if db.settings.tooltip == nil then db.settings.tooltip = true end
+  if db.settings.tracker == nil then db.settings.tracker = true end
+  if db.settings.trackerCombat == nil then db.settings.trackerCombat = true end
   myKey = CharKey()
   if type(db.chars[myKey]) ~= "table" then db.chars[myKey] = {} end
   me = db.chars[myKey]
@@ -1027,7 +1030,40 @@ end
 function G.Calls()
   local data = P.Data()
   local calls = L.Calls(data and data.advice, Now(), db.calls, session.start, G.Mode())
-  return L.SplitCalls(calls, myKey)
+  local mine, others = L.SplitCalls(calls, myKey)
+  L.Seen(db.seen, mine, Now())
+  return mine, others
+end
+
+-- Every call the analyser issues now, any tier, keyed by id (the day list).
+function G.CurrentCalls()
+  local data = P.Data()
+  local map = {}
+  for _, call in ipairs(L.Calls(data and data.advice, nil, nil)) do map[call.call] = call end
+  return map
+end
+
+-- The day's calls grouped, and the past week.
+function G.DayCalls()
+  local now = Now()
+  local dayStart = L.DayStart(now)
+  return L.GroupCalls(db.seen, db.calls, G.CurrentCalls(), now, dayStart), L.History(db.seen, db.calls, now, dayStart, 7)
+end
+
+-- A passed or delayed call back on the sheet.
+function G.ShowAgain(callId)
+  if type(db.calls[callId]) == "table" then
+    db.calls[callId] = nil
+    G.Changed("calls")
+  end
+end
+
+-- Mode by key binding: +1 / -1, wrapping.
+function G.ModeStep(delta)
+  local mode = G.Mode() + (delta or 1)
+  if mode > 3 then mode = 1 elseif mode < 1 then mode = 3 end
+  G.SetMode(mode)
+  Print(L.MODES[G.Mode()])
 end
 
 local active -- the buy call whose search was opened last: { call, id, count, money, at }
@@ -1094,6 +1130,7 @@ function G.LinkSale(itemID, amount, qty)
     if call.key == "sell" and call.id == itemID and call.state == "done" then
       local o = db.calls[call.call]
       o.got = (o.got or 0) + amount
+      o.gross, o.net = o.got, L.Net(o.got)
       if o.from and type(db.calls[o.from]) == "table" then db.calls[o.from].sold = Now() end
       G.Changed("calls")
       return
@@ -1102,6 +1139,7 @@ function G.LinkSale(itemID, amount, qty)
   local _, held = L.HeldFor(db.calls, itemID)
   if held then
     held.got = (held.got or 0) + amount
+    held.gross, held.net = held.got, L.Net(held.got)
     held.soldQty = (held.soldQty or 0) + qty
     if held.soldQty >= (held.qty or 1) then held.sold = Now() end
     G.Changed("calls")
@@ -1300,6 +1338,9 @@ function handlers.PLAYER_LOGIN()
   if G.UI and G.UI.Briefing and db.settings.briefing then
     C_Timer.After(4, G.UI.Briefing)
   end
+  if G.UI and G.UI.Tracker then
+    C_Timer.After(5, G.UI.Tracker)
+  end
 end
 
 function handlers.PLAYER_LOGOUT()
@@ -1397,6 +1438,13 @@ end
 function G.Open(page) if G.UI then G.UI.Open(page) end end
 function G.Toggle(page) if G.UI then G.UI.Toggle(page) end end
 
+-- Key bindings (Bindings.xml): the pad's bumpers can carry these.
+BINDING_HEADER_TENMINUTEGOBLIN = "Ten Minute Goblin"
+BINDING_NAME_TENMINUTEGOBLIN_TOGGLE = "Goblin window"
+BINDING_NAME_TENMINUTEGOBLIN_MODE_UP = "Mode up"
+BINDING_NAME_TENMINUTEGOBLIN_MODE_DOWN = "Mode down"
+BINDING_NAME_TENMINUTEGOBLIN_TRACKER = "Call tracker"
+
 SLASH_TENMINUTEGOBLIN1 = "/goblin"
 SLASH_TENMINUTEGOBLIN2 = "/tmg"
 SlashCmdList.TENMINUTEGOBLIN = function(text)
@@ -1409,6 +1457,10 @@ SlashCmdList.TENMINUTEGOBLIN = function(text)
     Print("mode " .. L.MODES[G.Mode()])
   elseif text == "scan" then
     G.StartScan()
+  elseif text == "tracker" then
+    db.settings.tracker = not db.settings.tracker
+    Print("tracker " .. (db.settings.tracker and "on" or "off"))
+    G.Changed("calls")
   elseif text ~= "" and ({ today = 1, deals = 1, vendor = 1, ledger = 1, money = 1 })[text] then
     G.Open(text)
   else

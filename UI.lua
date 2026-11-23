@@ -95,6 +95,9 @@ local function NewRow(parent, index)
   row.later:SetPoint("RIGHT", row.done, "LEFT", -4, 0)
   row.pass = SmallButton(row, "pass", "Pass")
   row.pass:SetPoint("RIGHT", row.later, "LEFT", -4, 0)
+  row.again = SmallButton(row, "later", "Show again")
+  row.again:SetPoint("RIGHT", -8, 0)
+  row.again.icon:SetTexCoord(1, 0, 0, 1)
   row.tick = row:CreateTexture(nil, "OVERLAY")
   row.tick:SetSize(18, 18)
   row.tick:SetPoint("RIGHT", -10, 0)
@@ -130,7 +133,8 @@ local function NewRow(parent, index)
     if m.bColor then S.Color(self.b, m.bColor) else S.Color(self.b, S.WHITE) end
     local calls = m.call ~= nil and not m.done
     self.done:SetShown(calls); self.later:SetShown(calls); self.pass:SetShown(calls)
-    self.tick:SetShown(m.done == true)
+    self.again:SetShown(m.again ~= nil)
+    self.tick:SetShown(m.done == true and m.again == nil)
     if calls then
       local shift = 8 + 3 * SMALL_SIZE + 2 * 4 + 10 -- past the three buttons
       self.b:ClearAllPoints(); self.b:SetPoint("RIGHT", -shift, 4)
@@ -148,6 +152,7 @@ local function NewRow(parent, index)
   row.done:SetScript("OnClick", function() if row.model and row.model.call then UI.CallState(row.model.call, "done") end end)
   row.later:SetScript("OnClick", function() if row.model and row.model.call then UI.CallState(row.model.call, "later") end end)
   row.pass:SetScript("OnClick", function() if row.model and row.model.call then UI.CallState(row.model.call, "pass") end end)
+  row.again:SetScript("OnClick", function() if row.model and row.model.again then row.model.again() end end)
   return row
 end
 
@@ -257,6 +262,8 @@ end
 local function CallModel(call)
   local name = call.name or (call.id and G.ItemName(call.id)) or (call.recipe and tostring(call.recipe)) or L.ACT_WORDS[call.act] or ""
   local sub = L.CallText(call)
+  local tag = L.CallTag(call)
+  if tag then sub = "|cff9ad7ff" .. tag .. "|r  \194\183  " .. sub end
   if call.why then sub = sub .. "  \194\183  " .. call.why end
   if call.where and call.act ~= "buy" then sub = sub .. "  \194\183  " .. call.where end
   local item = call.id and P.DataItem(call.id)
@@ -364,7 +371,15 @@ function UI.TodayView(page)
   for _, note in ipairs(notes) do
     table.insert(rows, { name = note, section = true, icon = ICONS .. "INV_Misc_Note_02" })
   end
-  for _, call in ipairs(mine) do table.insert(rows, CallModel(call)) end
+  local actable, holds = L.SplitHolds(mine)
+  for _, call in ipairs(actable) do table.insert(rows, CallModel(call)) end
+  if #holds > 0 then
+    table.insert(rows, Section("Hold", #holds, function()
+      local list = {}
+      for _, call in ipairs(holds) do table.insert(list, CallModel(call)) end
+      UI.Show(page, { title = "Hold", rows = list }, true)
+    end, "Keep for now"))
+  end
   local holding = L.Holding(G.db.calls)
   if #holding > 0 then
     table.insert(rows, Section("Holding", #holding, function()
@@ -376,6 +391,7 @@ function UI.TodayView(page)
       UI.Show(page, { title = "Holding", rows = list }, true)
     end))
   end
+  table.insert(rows, Section("Today's calls", nil, function() UI.Show(page, UI.DayView(page), true) end, "Open, done, later, passed"))
   if #others > 0 then
     table.insert(rows, Section("Other chars", #others, function()
       local list = {}
@@ -410,8 +426,54 @@ function UI.TodayView(page)
   for _, v in ipairs(G.VisitList()) do if not v.done then visits = visits + 1 end end
   if visits > 0 then table.insert(rows, Section("Visit", visits, function() UI.Select("vendor") end, "Vendors worth a trip")) end
   local empty = P.Source() and "Nothing to do" or "Scan first"
+  local plan = G.Mode() == 3 and L.PlanText(data and data.advice) or nil
+  if plan then table.insert(rows, 1, { name = plan, section = true, icon = ICONS .. "INV_Misc_Map_01" }) end
   return { title = (L.CallsBrief(mine) or "Today") .. "  \194\183  " .. Right(), rows = rows, empty = empty,
     action = not P.Source() and { label = "Scan", fn = G.StartScan } or nil }
+end
+
+-- A remembered call as a row: its words from the seen store, the outcome.
+local function SeenModel(entry, state)
+  local info, o = entry.info, entry.outcome
+  local name = info.name or (info.id and G.ItemName(info.id)) or L.ACT_WORDS[info.act] or entry.call
+  local sub = L.CallText({ act = info.act, key = info.key, qty = info.qty, price = info.price })
+  if o and o.paid then sub = sub .. "  \194\183  paid " .. L.Money(o.paid) end
+  if o and (o.net or o.got) then sub = sub .. "  \194\183  got " .. L.Money(o.net or L.Net(o.got)) end
+  local m = {
+    icon = info.id and ItemIcon(info.id) or ICONS .. "INV_Misc_Note_01", name = name, sub = sub,
+    b = info.gain and L.Gain(info.gain) or nil, bLabel = "Gain", bColor = S.GREEN,
+    word = L.GROUP_LABELS[state], wordColor = state == "done" and S.GREEN or state == "open" and S.YELLOW or S.DIM,
+  }
+  if state == "pass" or state == "later" then
+    m.again = function() G.ShowAgain(entry.call); UI.Refresh() end
+  elseif state == "open" and entry.live then
+    m.onClick = function() G.DoCall(entry.live) end
+  end
+  return m
+end
+
+-- Today's calls, grouped; the past week behind a section.
+function UI.DayView(page)
+  local groups, history = G.DayCalls()
+  local rows = {}
+  for _, g in ipairs(L.GROUPS) do
+    local list = groups[g]
+    if #list > 0 then
+      table.insert(rows, Section(L.GROUP_LABELS[g], #list))
+      for _, entry in ipairs(list) do table.insert(rows, SeenModel(entry, g)) end
+    end
+  end
+  if #history > 0 then
+    table.insert(rows, Section("History", #history, function()
+      local list = {}
+      for _, day in ipairs(history) do
+        table.insert(list, { icon = ICONS .. "INV_Misc_PocketWatch_01", name = day.label,
+          sub = day.seen .. " calls  \194\183  " .. day.done .. " done  \194\183  " .. day.pass .. " passed  \194\183  " .. day.later .. " later" })
+      end
+      UI.Show(page, { title = "Last 7 days", rows = list, empty = "Nothing yet" }, true)
+    end, "Last 7 days"))
+  end
+  return { title = "Today's calls", rows = rows, empty = "No calls yet" }
 end
 
 ---------------------------------------------------------------------------
@@ -517,11 +579,33 @@ function UI.MoneyView(page)
       b = posts.rate and (math.floor(posts.rate * 100 + 0.5) .. "%") or "?", bLabel = "Sell rate" })
   end
   UI.MoneyBars(page, sum, today)
+  UI.CharFilter(page)
   local rate = G.SessionRate()
   local title = "Money  \194\183  Net " .. L.Gain(sum.net)
   if rate then title = title .. "  \194\183  " .. L.Gain(rate) .. "/h" end
   page.periods:Select(PERIOD_INDEX[page.period])
   return { title = title, rows = rows, empty = "Nothing yet" }
+end
+
+-- All / one character, when there is more than one.
+function UI.CharFilter(page)
+  local chars = G.Chars()
+  if not page.charButton then
+    page.charButton = S.NewButton(page, "All", nil, nil, 120, nil, 12, 26)
+    page.charButton:SetPoint("LEFT", page.periods.buttons[#page.periods.buttons], "RIGHT", 8, 0)
+    table.insert(page.extras, page.charButton)
+  end
+  page.charButton:SetShown(#chars > 1)
+  local label = "All"
+  for _, c in ipairs(chars) do if c.key == page.char then label = c.name end end
+  page.charButton.label:SetText(label)
+  page.charButton:SetScript("OnClick", function()
+    local index = 0
+    for i, c in ipairs(chars) do if c.key == page.char then index = i end end
+    local nextChar = chars[index + 1]
+    page.char = nextChar and nextChar.key or nil
+    UI.Refresh()
+  end)
 end
 
 -- A small bar per day under the list: green up, red down.
@@ -663,6 +747,176 @@ local function Build()
   end)
 end
 
+---------------------------------------------------------------------------
+-- The call tracker: the open calls on screen, quest-tracker style
+---------------------------------------------------------------------------
+
+local tracker
+local TRACKER_W, LINE_H, MAX_LINES = 260, 18, 6
+
+local function TrackerIgnoreNav(frame)
+  -- the pad's smart navigation walks past it (out of combat; secure helper)
+  if type(SmartNavigation_MarkFrameIgnored) == "function" and not (InCombatLockdown and InCombatLockdown()) then
+    pcall(SmartNavigation_MarkFrameIgnored, frame)
+  end
+end
+
+local function BuildTracker()
+  tracker = CreateFrame("Frame", "TenMinuteGoblinTracker", UIParent, "BackdropTemplate")
+  tracker:SetSize(TRACKER_W, 40)
+  local point = G.db.settings.trackerPoint
+  if type(point) == "table" and point[1] then
+    tracker:SetPoint(point[1], UIParent, point[3] or point[1], point[4] or 0, point[5] or 0)
+  else
+    tracker:SetPoint("TOPRIGHT", UIParent, "TOPRIGHT", -40, -260)
+  end
+  tracker:SetFrameStrata("LOW")
+  tracker:SetMovable(true)
+  tracker:SetClampedToScreen(true)
+  tracker:EnableMouse(false)
+  local back = tracker:CreateTexture(nil, "BACKGROUND")
+  back:SetAllPoints()
+  S.Gradient(back, "HORIZONTAL", { 0, 0, 0, 0 }, { 0, 0, 0, 0.35 })
+  -- header: a plate button; drag to move, click to open Today
+  local header = S.NewButton(tracker, "Goblin", 0, 0, TRACKER_W, nil, 12, 24)
+  header.label:SetJustifyH("LEFT")
+  header.label:ClearAllPoints(); header.label:SetPoint("LEFT", 10, 0); header.label:SetPoint("RIGHT", -30, 0)
+  header:RegisterForDrag("LeftButton")
+  header:SetScript("OnDragStart", function() tracker:StartMoving() end)
+  header:SetScript("OnDragStop", function()
+    tracker:StopMovingOrSizing()
+    local p, _, rel, x, y = tracker:GetPoint()
+    G.db.settings.trackerPoint = { p, nil, rel, x, y }
+  end)
+  header:SetScript("OnClick", function() UI.Open("today") end)
+  tracker.header = header
+  local fold = CreateFrame("Button", nil, header)
+  fold:SetSize(22, 22)
+  fold:SetPoint("RIGHT", -4, 0)
+  fold.icon = fold:CreateTexture(nil, "ARTWORK")
+  fold.icon:SetAllPoints()
+  fold.icon:SetTexture("Interface\\Buttons\\UI-SpellbookIcon-NextPage-Up")
+  fold.icon:SetAlpha(0.7)
+  fold:SetScript("OnClick", function()
+    G.db.settings.trackerCollapsed = not G.db.settings.trackerCollapsed
+    UI.Tracker()
+  end)
+  tracker.fold = fold
+  tracker.lines = {}
+  for i = 1, MAX_LINES do
+    local line = CreateFrame("Button", nil, tracker)
+    line:SetSize(TRACKER_W - 8, LINE_H)
+    line:SetPoint("TOPLEFT", 4, -(26 + (i - 1) * LINE_H))
+    line.text = S.Text(line, "", nil, nil, TRACKER_W - 36, 11, S.GOLD)
+    line.text:SetPoint("LEFT", 20, 0)
+    line.text:SetWordWrap(false)
+    line.dot = line:CreateTexture(nil, "ARTWORK")
+    line.dot:SetSize(6, 6)
+    line.dot:SetPoint("LEFT", 8, 0)
+    line.dot:SetColorTexture(1, 0.82, 0, 0.8)
+    line.tick = line:CreateTexture(nil, "OVERLAY")
+    line.tick:SetSize(16, 16)
+    line.tick:SetPoint("LEFT", 3, 0)
+    line.tick:SetTexture("Interface\\RaidFrame\\ReadyCheck-Ready")
+    line.tick:Hide()
+    local hover = line:CreateTexture(nil, "HIGHLIGHT")
+    hover:SetAllPoints()
+    hover:SetColorTexture(1, 0.7, 0.2, 0.1)
+    line:SetScript("OnClick", function(self) if self.call then G.DoCall(self.call) end end)
+    tracker.lines[i] = line
+  end
+  tracker.known = {}
+  TrackerIgnoreNav(tracker)
+  TrackerIgnoreNav(header)
+  for _, line in ipairs(tracker.lines) do TrackerIgnoreNav(line) end
+  local combat = CreateFrame("Frame")
+  combat:RegisterEvent("PLAYER_REGEN_DISABLED")
+  combat:RegisterEvent("PLAYER_REGEN_ENABLED")
+  combat:SetScript("OnEvent", function() UI.Tracker() end)
+end
+
+-- A finished call: its line shows a tick, then fades, then the list redraws.
+local function Celebrate(line, text)
+  line.text:SetText(text)
+  line.tick:Show(); line.dot:Hide()
+  S.Color(line.text, S.GREEN)
+  line:SetAlpha(1)
+  line:Show()
+  local ag = rawget(line, "tmgCelebrate")
+  if type(ag) ~= "table" then
+    ag = line:CreateAnimationGroup()
+    local hold = ag:CreateAnimation("Alpha")
+    hold:SetFromAlpha(1); hold:SetToAlpha(1); hold:SetDuration(1.2); hold:SetOrder(1)
+    local fade = ag:CreateAnimation("Alpha")
+    fade:SetFromAlpha(1); fade:SetToAlpha(0); fade:SetDuration(0.6); fade:SetOrder(2)
+    ag:SetScript("OnFinished", function() line:SetAlpha(1); UI.Tracker(true) end)
+    line.tmgCelebrate = ag
+  end
+  ag:Stop(); ag:Play()
+end
+
+function UI.Tracker(afterCelebration)
+  if not G.db then return end
+  local settings = G.db.settings
+  if not settings.tracker then
+    if tracker then tracker:Hide() end
+    return
+  end
+  if not tracker then BuildTracker() end
+  if settings.trackerCombat and InCombatLockdown and InCombatLockdown() then
+    tracker:Hide()
+    return
+  end
+  local mine = G.Calls()
+  local open = {}
+  for _, call in ipairs(mine) do if call.done == nil then table.insert(open, call) end end
+  local known = tracker.known
+  tracker.header.label:SetText("Goblin \194\183 " .. #open .. " open")
+  tracker.fold.icon:SetTexCoord(settings.trackerCollapsed and 0 or 1, settings.trackerCollapsed and 1 or 0, 0, 1)
+  if settings.trackerCollapsed then
+    for _, line in ipairs(tracker.lines) do line:Hide() end
+    tracker:SetHeight(26)
+    tracker.known = {}
+    for _, call in ipairs(open) do tracker.known[call.call] = true end
+    tracker:Show()
+    return
+  end
+  -- a call known open last time and done now gets its tick first
+  local celebrating
+  if not afterCelebration then
+    for _, call in ipairs(mine) do
+      if call.done ~= nil and known[call.call] then celebrating = call break end
+    end
+  end
+  local shown = 0
+  for i, line in ipairs(tracker.lines) do
+    local call = open[i]
+    if celebrating and i == 1 then
+      Celebrate(line, L.TrackerLine(celebrating, celebrating.id and G.ItemName(celebrating.id)))
+      line.call = nil
+      shown = shown + 1
+    elseif call then
+      line.text:SetText(L.TrackerLine(call, call.id and G.ItemName(call.id)))
+      S.Color(line.text, S.GOLD)
+      line.tick:Hide(); line.dot:Show()
+      line.call = call
+      line:SetAlpha(1)
+      line:Show()
+      shown = shown + 1
+    else
+      line:Hide()
+      line.call = nil
+    end
+  end
+  tracker.known = {}
+  for _, call in ipairs(open) do tracker.known[call.call] = true end
+  tracker:SetHeight(26 + shown * LINE_H + 4)
+  tracker:SetShown(#open > 0 or celebrating ~= nil or P.Data() ~= nil)
+end
+
+G.OnChange(function() UI.Tracker() end)
+G.Tracker = UI.Tracker
+
 function UI.Open(key)
   if not G.db then return end
   if not window then Build() end
@@ -722,4 +976,5 @@ function UI.Briefing()
   toast.age:SetText("Updated " .. L.AgeText(data.age))
   toast:Show()
   S.FadeIn(toast, 0.3)
+  UI.Tracker()
 end
