@@ -374,6 +374,9 @@ local pattern = L.Pattern("A buyer has been found for your auction of %s.")
 eq(("A buyer has been found for your auction of Mithril Bar."):match(pattern), "Mithril Bar", "sold line parsed")
 eq(("Something else."):match(pattern), nil, "other line ignored")
 eq(L.Pattern(nil), nil, "pattern nil")
+local removed = L.Pattern("Auction cancelled: %s (%d)")
+local rName, rCount = ("Auction cancelled: Mithril Bar (20)"):match(removed)
+eq(rName, "Mithril Bar", "cancelled subject name"); eq(rCount, "20", "cancelled subject count")
 eq(L.MailKey("Mithril Bar", "Buyer", 1400), "Mithril Bar|Buyer|1400", "mail key")
 -- The same mail read on three visits over two days is one sale; another sale of the same kind a day later is new.
 local seen = {}

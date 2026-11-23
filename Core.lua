@@ -59,7 +59,8 @@ local function InitDB()
   db = TenMinuteGoblinDB
   db.version = 1
   db.mode = L.Mode(db.mode)
-  Ensure(db, "settings", "chars", "merchants", "visited", "calls", "money", "sales", "salesByName", "mailSeen", "seen")
+  Ensure(db, "settings", "chars", "merchants", "visited", "calls", "money", "sales", "salesByName", "seen")
+  db.mailSeen = nil -- sales are counted when their mail is consumed (0.3.0)
   L.PruneSeen(db.seen, Now(), 14)
   Ensure(db.money, "chars", "flips")
   if db.settings.showUnproven == nil then db.settings.showUnproven = false end
@@ -79,10 +80,6 @@ local function InitDB()
   me.seen = Now()
   db.money.chars[myKey] = M.Fresh(db.money.chars[myKey])
   M.Compact(db.money.chars[myKey], M.Day(Now()))
-  local cutoff = Now() - 40 * L.DAY
-  for key, t in pairs(db.mailSeen) do
-    if type(t) ~= "number" or t < cutoff then db.mailSeen[key] = nil end
-  end
   G.db, G.me = db, me
 end
 
@@ -397,20 +394,63 @@ local function Durations()
   return { 2, 8, 24 }
 end
 
-local ownedSeen -- auctionID -> true from the last owned list (this AH visit)
+-- Posts the player made this visit, from the post hooks (exact duration,
+-- deposit, link), waiting for their auction id on the owned list.
+local pendingPosts = {}
 
--- The deposit of a post: the client's own figure for a commodity when it
--- gives one, else the estimate (est = true).
-local function DepositFor(itemID, qty, dur, sellPrice)
-  local index
-  for i, hours in ipairs(Durations()) do
-    if hours == dur then index = i end
-  end
-  if index and C_AuctionHouse and C_AuctionHouse.CalculateCommodityDeposit then
-    local dep = Safe(C_AuctionHouse.CalculateCommodityDeposit, itemID, index, qty)
-    if type(dep) == "number" and dep > 0 then return dep, nil end
+-- Deposit: the client's own figure (item or commodity), else the estimate.
+local function DepositFor(location, itemID, qty, index, dur, sellPrice)
+  if C_AuctionHouse then
+    if location and C_AuctionHouse.CalculateItemDeposit then
+      local dep = Safe(C_AuctionHouse.CalculateItemDeposit, location, index, qty)
+      if type(dep) == "number" and dep > 0 then return dep, nil end
+    end
+    if C_AuctionHouse.CalculateCommodityDeposit then
+      local dep = Safe(C_AuctionHouse.CalculateCommodityDeposit, itemID, index, qty)
+      if type(dep) == "number" and dep > 0 then return dep, nil end
+    end
   end
   return L.PostDeposit(sellPrice, qty, dur), true
+end
+
+-- C_AuctionHouse.PostItem(location, duration, quantity, bid, buyout) and
+-- PostCommodity(location, duration, quantity, unitPrice), observed only.
+local function OnPost(location, index, qty, a, b, commodity)
+  qty = tonumber(qty) or 1
+  local itemID = C_Item and C_Item.GetItemID and Safe(C_Item.GetItemID, location)
+  local link = C_Item and C_Item.GetItemLink and Safe(C_Item.GetItemLink, location)
+  itemID = itemID or ItemIDFromLink(link)
+  if not itemID then return end
+  local keys = link and KeysFromLink(link) or nil
+  local dur = M.DurationHours(index, Durations())
+  local bid, buyout, unit
+  if commodity then
+    unit = tonumber(a)
+    buyout = unit and unit * qty or nil
+  else
+    bid, buyout = tonumber(a), tonumber(b)
+    unit = (buyout and buyout > 0) and math.floor(buyout / qty) or nil
+  end
+  local dep, est = DepositFor(location, itemID, qty, index, dur, G.SellPrice(itemID))
+  table.insert(pendingPosts, {
+    item = itemID, key = (keys and keys[1]) or tostring(itemID), link = link, qty = qty, stack = qty,
+    unit = unit, bid = bid, buyout = buyout, dur = dur, dep = dep, est = est, t = Now(),
+  })
+  while #pendingPosts > 40 do table.remove(pendingPosts, 1) end
+end
+
+local function HookPosting()
+  if not (C_AuctionHouse and hooksecurefunc) then return end
+  if type(C_AuctionHouse.PostItem) == "function" then
+    hooksecurefunc(C_AuctionHouse, "PostItem", function(location, duration, quantity, bid, buyout)
+      Safe(OnPost, location, duration, quantity, bid, buyout, false)
+    end)
+  end
+  if type(C_AuctionHouse.PostCommodity) == "function" then
+    hooksecurefunc(C_AuctionHouse, "PostCommodity", function(location, duration, quantity, unitPrice)
+      Safe(OnPost, location, duration, quantity, unitPrice, nil, true)
+    end)
+  end
 end
 
 local function QueryOwned()
@@ -419,58 +459,66 @@ local function QueryOwned()
   end
 end
 
+-- The owned list: the stock of auctions, and every auction without a posts
+-- row gets one (from its hooked post, else back-dated from its time left).
+-- Cancels come from AUCTION_CANCELED and the cancelled mail, never from a
+-- diff: a partial page or an expiry in the house would look the same.
 function G.SnapshotAuctions()
   if not (C_AuctionHouse and C_AuctionHouse.GetNumOwnedAuctions) then return end
-  local auctions, ids = {}, {}
-  local sold = {}
+  if C_AuctionHouse.HasFullOwnedAuctionResults and Safe(C_AuctionHouse.HasFullOwnedAuctionResults) == false then
+    if C_AuctionHouse.RequestMoreOwnedAuctions then Safe(C_AuctionHouse.RequestMoreOwnedAuctions) end
+    return
+  end
+  local auctions = {}
+  local known = {}
+  for _, p in ipairs(me.posts) do if p.id then known[p.id] = p end end
+  local now = Now()
   for i = 1, (Safe(C_AuctionHouse.GetNumOwnedAuctions) or 0) do
     local info = Safe(C_AuctionHouse.GetOwnedAuctionInfo, i)
     if type(info) == "table" and info.itemKey and info.itemKey.itemID then
       local id = info.itemKey.itemID
-      if info.status == 1 then
-        sold[info.auctionID or 0] = true
-      else
+      local qty = info.quantity or 1
+      local unit = (info.buyoutAmount and info.buyoutAmount > 0) and math.floor(info.buyoutAmount / qty) or nil
+      if info.status ~= 1 then
         local entry = auctions[id] or { n = 0 }
-        entry.n = entry.n + (info.quantity or 1)
-        if info.buyoutAmount and info.quantity and info.quantity > 0 then
-          entry.price = math.floor(info.buyoutAmount / info.quantity)
-        end
+        entry.n = entry.n + qty
+        if unit then entry.price = unit end
         auctions[id] = entry
       end
-      if info.auctionID then
-        ids[info.auctionID] = true
-        -- a post not seen before: record it
-        if ownedSeen and not ownedSeen[info.auctionID] and info.status ~= 1 then
-          local qty = info.quantity or 1
-          local sellPrice = G.SellPrice(id)
+      if info.auctionID and not known[info.auctionID] then
+        local pending, at = M.PendingMatch(pendingPosts, id, qty, unit)
+        if pending then
+          pending.id = info.auctionID
+          table.remove(pendingPosts, at)
+          M.PostRecord(me.posts, pending)
+        elseif info.status ~= 1 then
           local dur = M.DurationFrom(info.timeLeftSeconds, Durations())
-          local key = tostring(id)
-          local dep, est = DepositFor(id, qty, dur, sellPrice)
+          local _, est = nil, true
           M.PostRecord(me.posts, {
-            id = info.auctionID, item = id, key = key, qty = qty, stack = qty,
-            unit = (info.buyoutAmount and info.buyoutAmount > 0) and math.floor(info.buyoutAmount / qty) or nil,
+            id = info.auctionID, item = id, key = tostring(id), qty = qty, stack = qty, unit = unit,
             bid = info.bidAmount, buyout = info.buyoutAmount, dur = dur,
-            dep = dep, est = est, t = Now(),
+            dep = L.PostDeposit(G.SellPrice(id), qty, dur), est = est,
+            t = M.BackDate(now, dur, info.timeLeftSeconds), approx = true,
           })
         end
       end
     end
   end
-  -- gone while we watched, and not sold: cancelled
-  if ownedSeen then
-    for auctionID in pairs(ownedSeen) do
-      if not ids[auctionID] and not sold[auctionID] then
-        for _, p in ipairs(me.posts) do
-          if p.id == auctionID and p.state == nil then p.state, p.e = "cancelled", Now() end
-        end
-      end
-    end
-  end
-  ownedSeen = ids
   me.inventory.auctions = auctions
-  me.inventory.updated.auctions = Now()
+  me.inventory.updated.auctions = now
   G.Changed("inventory")
   G.CheckPostCalls()
+end
+
+-- AUCTION_CANCELED(auctionID): the player cancelled it.
+function G.AuctionCancelled(auctionID)
+  for _, p in ipairs(me.posts) do
+    if p.id == auctionID and p.state == nil then
+      p.state, p.e = "cancelled", Now()
+      return true
+    end
+  end
+  return false
 end
 
 -- Units of an item held anywhere on the account (bags, bank, mail, auctions).
@@ -539,6 +587,7 @@ end
 
 local soldPattern = L.Pattern(type(ERR_AUCTION_SOLD_S) == "string" and ERR_AUCTION_SOLD_S or "A buyer has been found for your auction of %s.")
 local expiredPattern = L.Pattern(type(AUCTION_EXPIRED_MAIL_SUBJECT) == "string" and AUCTION_EXPIRED_MAIL_SUBJECT or "Auction expired: %s")
+local removedPattern = L.Pattern(type(AUCTION_REMOVED_MAIL_SUBJECT) == "string" and AUCTION_REMOVED_MAIL_SUBJECT or "Auction cancelled: %s (%d)")
 
 local function SaleEntry(itemID, name)
   local entry = db.sales[itemID]
@@ -581,54 +630,106 @@ local function OnSystemMessage(text)
   G.Changed("sales")
 end
 
--- invoiceType, itemName, buyer, bid, buyout, count (units sold; the 11th
--- return, there since 8.3).
+-- The inbox, cached by index at MAIL_INBOX_UPDATE (header, invoice, first
+-- item), skipping mails still loading. A mail is counted once: when it is
+-- consumed (CLOSE_INBOX_ITEM). No dedupe keys.
+local mailCache = {}
+local skipIn = 0 -- income already recorded exactly (mail, quests): the purse delta skips it
 local function Invoice(index)
   local r = { pcall(GetInboxInvoiceInfo, index) }
   if not r[1] then return nil end
-  return r[2], r[3], r[4], r[5], r[6], r[12]
+  -- invoiceType, itemName, playerName, bid, buyout, deposit, consignment, ..., count (11th)
+  return r[2], r[3], r[4], r[5], r[6], r[7], r[8], r[12]
 end
 
-function G.ReadInvoices()
-  local changed = false
-  local now = Now()
+function G.CacheInbox()
+  mailCache = {}
   for i = 1, (Safe(GetInboxNumItems) or 0) do
-    local invoiceType, itemName, buyer, bid, buyout, count = Invoice(i)
-    local _, _, sender, subject, money, _, daysLeft = Safe(GetInboxHeaderInfo, i)
-    local expires = now + (tonumber(daysLeft) or 0) * L.DAY
-    if invoiceType == "seller" and itemName then
-      local amount = (buyout and buyout > 0) and buyout or bid or money or 0
-      local sold = (type(count) == "number" and count > 0) and count or 1
-      if not L.MailSeen(db.mailSeen, L.MailKey(itemName, buyer, amount), expires, now) then
-        local itemID = ResolveName(itemName)
-        if itemID then
-          local entry = SaleEntry(itemID, itemName)
-          entry.m = (entry.m or 0) + 1
-          entry.last = now
-          if amount > 0 then entry.price = amount end
-          M.FlipSold(db.money.flips, itemID, amount)
-          G.LinkSale(itemID, amount, sold)
-          M.PostMatch(me.posts, itemID, "sold", now, { got = amount, unit = math.floor(amount / sold) })
-          changed = true
-        end
-      end
-    elseif expiredPattern and type(subject) == "string" then
-      local name = subject:match(expiredPattern)
-      if name then
-        local _, itemID, _, count = Safe(GetInboxItem, i, 1)
-        itemID = itemID or ResolveName(name)
-        if itemID and not L.MailSeen(db.mailSeen, L.MailKey("exp:" .. name, sender, count), expires, now) then
-          local post = M.PostMatch(me.posts, itemID, "expired", now, { back = count })
-          if post and type(post.dep) == "number" and post.dep > 0 then
-            M.Record(G.MoneyStore(), M.Day(Now()), "out", "depositlost", post.dep)
-            G.Changed("money")
-          end
-          changed = true
-        end
-      end
+    local _, _, sender, subject, money = Safe(GetInboxHeaderInfo, i)
+    if type(subject) == "string" and subject ~= (RETRIEVING_DATA or "Retrieving data") then
+      local invoiceType, itemName, player, bid, buyout, deposit, consignment, count = Invoice(i)
+      local _, itemID, _, itemCount = Safe(GetInboxItem, i, 1)
+      mailCache[i] = { sender = sender, subject = subject, money = money, invoiceType = invoiceType, itemName = itemName,
+        player = player, bid = bid, buyout = buyout, deposit = deposit, consignment = consignment, count = count,
+        itemID = itemID, itemCount = itemCount }
     end
   end
-  if changed then G.Changed("sales") end
+end
+
+-- One consumed mail: a sale, a purchase, an expiry or a cancel.
+local function ConsumeMail(m)
+  local now = Now()
+  if m.invoiceType == "seller" and m.itemName then
+    local sale = M.SaleFromInvoice(m.bid, m.buyout, m.deposit, m.consignment, m.count)
+    local itemID = m.itemID or ResolveName(m.itemName)
+    if sale.gross > 0 then
+      -- exact income: the net, the deposit back off the deposits spent
+      local store = G.MoneyStore()
+      M.Record(store, M.Day(now), "in", "ah", sale.net)
+      M.Refund(store, M.Day(now), "deposit", sale.refund)
+      skipIn = skipIn + sale.moneyIn
+      C_Timer.After(5, function() skipIn = 0 end)
+      G.Changed("money")
+    end
+    if itemID then
+      local entry = SaleEntry(itemID, m.itemName)
+      entry.m = (entry.m or 0) + 1
+      entry.last = now
+      if sale.gross > 0 then entry.price = sale.gross end
+      M.FlipSold(db.money.flips, itemID, sale.gross)
+      G.LinkSale(itemID, sale.gross, sale.count, sale.net)
+      M.PostMatch(me.posts, itemID, "sold", now, { got = sale.gross, net = sale.net, dep = sale.refund, est = nil, unit = sale.unit })
+    end
+    return true
+  elseif m.invoiceType == "buyer" and m.itemName then
+    local buy = M.BuyFromInvoice(m.bid, m.buyout, m.count)
+    local itemID = m.itemID or ResolveName(m.itemName)
+    if itemID and buy.cost > 0 then G.LinkBuy(itemID, buy.cost, buy.count) end
+    return true
+  elseif type(m.subject) == "string" then
+    local name = expiredPattern and m.subject:match(expiredPattern)
+    if name then
+      local itemID = m.itemID or ResolveName(name)
+      local post = itemID and M.PostMatch(me.posts, itemID, "expired", now, { back = m.itemCount })
+      if post and type(post.dep) == "number" and post.dep > 0 then
+        M.Record(G.MoneyStore(), M.Day(now), "out", "depositlost", post.dep)
+        G.Changed("money")
+      end
+      return true
+    end
+    local cancelledName = removedPattern and m.subject:match(removedPattern)
+    if cancelledName then
+      local itemID = m.itemID or ResolveName(cancelledName)
+      if itemID then M.PostMatch(me.posts, itemID, "cancelled", now, { back = m.itemCount }) end
+      return true
+    end
+  end
+  return false
+end
+
+function G.MailClosed(index)
+  local m = mailCache[index]
+  mailCache = {} -- indices shift; the next MAIL_INBOX_UPDATE refills
+  if m and ConsumeMail(m) then G.Changed("sales") end
+end
+
+-- A buyer invoice: the exact cost of a buy call's units (replaces the
+-- purse-drop estimate) and the flips' cost basis.
+function G.LinkBuy(itemID, cost, qty)
+  M.FlipBought(db.money.flips, itemID, cost)
+  local newest, newestT
+  for callId, o in pairs(db.calls) do
+    if type(o) == "table" and o.state == "done" and o.id == itemID and o.from == nil and type(o.paid) == "number" then
+      local t = o.done or o.t or 0
+      if newestT == nil or t > newestT then newest, newestT = o, t end
+    end
+  end
+  if newest then
+    newest.paidExact = (newest.paidExact or 0) + cost
+    newest.paid = newest.paidExact
+    newest.qtyExact = (newest.qtyExact or 0) + (qty or 1)
+    G.Changed("calls")
+  end
 end
 
 -- Sell-through over every character's posts.
@@ -1106,8 +1207,7 @@ function G.CheckBuyCalls()
     local paid = math.max(0, active.money - GetMoney())
     local qty = count - active.count
     local o = type(db.calls[active.call.call]) == "table" and db.calls[active.call.call] or {}
-    G.SetCallState(active.call.call, "done", { id = active.id, paid = (o.paid or 0) + paid, qty = (o.qty or 0) + qty })
-    M.FlipBought(db.money.flips, active.id, paid)
+    G.SetCallState(active.call.call, "done", { id = active.id, paid = o.paidExact or ((o.paid or 0) + paid), qty = (o.qty or 0) + qty })
     active.count, active.money = count, GetMoney()
   end
 end
@@ -1123,14 +1223,14 @@ function G.CheckPostCalls()
 end
 
 -- A sale by mail: the done sell call for the item, else the held buy, gets the money.
-function G.LinkSale(itemID, amount, qty)
+function G.LinkSale(itemID, amount, qty, net)
   qty = (type(qty) == "number" and qty > 0) and qty or 1
   local data = P.Data()
   for _, call in ipairs(L.Calls(data and data.advice, nil, db.calls)) do
     if call.key == "sell" and call.id == itemID and call.state == "done" then
       local o = db.calls[call.call]
       o.got = (o.got or 0) + amount
-      o.gross, o.net = o.got, L.Net(o.got)
+      o.gross, o.net = o.got, (o.net or 0) + (net or L.Net(amount))
       if o.from and type(db.calls[o.from]) == "table" then db.calls[o.from].sold = Now() end
       G.Changed("calls")
       return
@@ -1139,7 +1239,7 @@ function G.LinkSale(itemID, amount, qty)
   local _, held = L.HeldFor(db.calls, itemID)
   if held then
     held.got = (held.got or 0) + amount
-    held.gross, held.net = held.got, L.Net(held.got)
+    held.gross, held.net = held.got, (held.net or 0) + (net or L.Net(amount))
     held.soldQty = (held.soldQty or 0) + qty
     if held.soldQty >= (held.qty or 1) then held.sold = Now() end
     G.Changed("calls")
@@ -1172,12 +1272,19 @@ function G.MoneyAll()
   return all
 end
 
+-- Short-lived signals: a repair or a flight counts for a few seconds only.
+local function Recent(at, seconds)
+  return at ~= nil and (GetTime() - at) < (seconds or 3)
+end
+
 local function Context()
   return {
     ah = ctx.ah, merchant = ctx.merchant, mail = ctx.mail, trainer = ctx.trainer,
-    loot = ctx.loot, quest = (ctx.quest and (GetTime() - ctx.quest) < 3) or nil,
-    repair = ctx.repair, taxi = ctx.taxi, postage = ctx.postage, mailAuction = ctx.mailAuction,
-    ahEvent = (ctx.ahEvent and (GetTime() - (ctx.ahEventAt or 0)) < 2) and ctx.ahEvent or nil,
+    loot = ctx.loot, quest = Recent(ctx.quest, 3) or nil,
+    repair = Recent(ctx.repairAt, 4) and (ctx.repair or true) or nil,
+    taxi = Recent(ctx.taxiAt, 6) and (ctx.taxi or true) or nil,
+    postage = Recent(ctx.postageAt, 3) or nil, mailAuction = ctx.mailAuction,
+    ahEvent = Recent(ctx.ahEventAt, 2) and ctx.ahEvent or nil,
   }
 end
 
@@ -1185,13 +1292,22 @@ local function SettleMoney()
   local pending = pendingMoney
   pendingMoney = nil
   if not pending then return end
-  local dir, cat = M.Classify(pending.delta, Context())
-  if dir then
-    M.Record(G.MoneyStore(), M.Day(Now()), dir, cat, math.abs(pending.delta))
-    if cat == "ahbuy" and active then G.CheckBuyCalls() end
-    G.Changed("money")
+  local delta = pending.delta
+  -- income already written exactly (a consumed auction mail, a quest reward)
+  if delta > 0 and skipIn > 0 then
+    local skip = math.min(delta, skipIn)
+    skipIn = skipIn - skip
+    delta = delta - skip
   end
-  ctx.loot, ctx.repair, ctx.taxi, ctx.postage, ctx.mailAuction = nil, nil, nil, nil, nil
+  if delta ~= 0 then
+    local dir, cat = M.Classify(delta, Context())
+    if dir then
+      M.Record(G.MoneyStore(), M.Day(Now()), dir, cat, math.abs(delta))
+      if cat == "ahbuy" and active then G.CheckBuyCalls() end
+      G.Changed("money")
+    end
+  end
+  ctx.loot, ctx.repairAt, ctx.taxiAt, ctx.postageAt, ctx.mailAuction = nil, nil, nil, nil, nil
 end
 
 local function OnMoney()
@@ -1213,19 +1329,47 @@ local function OnMoney()
 end
 
 local function HookMoneySources()
+  -- repair: the cost before, confirmed by the drop after (UPDATE_INVENTORY_DURABILITY)
   if type(RepairAllItems) == "function" then
     hooksecurefunc("RepairAllItems", function()
       local cost = Safe(GetRepairAllCost)
-      ctx.repair = (type(cost) == "number" and cost > 0) and cost or true
+      if type(cost) == "number" and cost > 0 and cost <= GetMoney() then
+        ctx.repair, ctx.repairAt = cost, GetTime()
+      end
     end)
   end
-  if type(TakeTaxiNode) == "function" then hooksecurefunc("TakeTaxiNode", function() ctx.taxi = true end) end
-  if type(SendMail) == "function" then hooksecurefunc("SendMail", function() ctx.postage = true end) end
+  -- flight: only a reachable node he can pay for, with its cost
+  if type(TakeTaxiNode) == "function" then
+    hooksecurefunc("TakeTaxiNode", function(slot)
+      local kind = TaxiNodeGetType and Safe(TaxiNodeGetType, slot)
+      local cost = TaxiNodeCost and Safe(TaxiNodeCost, slot)
+      if (kind == nil or kind == "REACHABLE") and (type(cost) ~= "number" or cost <= GetMoney()) then
+        ctx.taxi, ctx.taxiAt = (type(cost) == "number" and cost > 0) and cost or true, GetTime()
+      end
+    end)
+  end
+  if type(SendMail) == "function" then hooksecurefunc("SendMail", function() ctx.postageAt = GetTime() end) end
   local function MailMoney(index)
     ctx.mailAuction = Safe(GetInboxInvoiceInfo, index) == "seller"
   end
   if type(TakeInboxMoney) == "function" then hooksecurefunc("TakeInboxMoney", MailMoney) end
   if type(AutoLootMailItem) == "function" then hooksecurefunc("AutoLootMailItem", MailMoney) end
+  -- vendor purchases: the flips' cost basis when the item is worth reselling
+  if type(BuyMerchantItem) == "function" then
+    hooksecurefunc("BuyMerchantItem", function(index, quantity)
+      local itemID = Safe(GetMerchantItemID, index)
+      local _, _, price, stack = MerchantItemInfo(index)
+      if not (itemID and type(price) == "number" and price > 0) then return end
+      stack = (type(stack) == "number" and stack > 0) and stack or 1
+      local units = tonumber(quantity) or stack
+      local cost = math.floor(price * units / stack)
+      local p = P.Price(itemID)
+      if p and L.MerchantFlip({ cost = price / stack, usual = p.ah, sells = p.sells, sellPrice = p.sellPrice }, G.Rules()) then
+        M.FlipBought(db.money.flips, itemID, cost)
+        G.Changed("money")
+      end
+    end)
+  end
 end
 
 local function Word(format, fallback)
@@ -1332,6 +1476,7 @@ function handlers.PLAYER_LOGIN()
   session.startMoney = session.money
   HookAuctionator()
   HookMoneySources()
+  HookPosting()
   HookTooltips()
   G.SnapshotBags()
   G.SnapshotCharacter()
@@ -1360,10 +1505,26 @@ function handlers.SKILL_LINES_CHANGED() C_Timer.After(1, G.SnapshotCharacter) en
 function handlers.ZONE_CHANGED_NEW_AREA() C_Timer.After(1, G.SnapshotCharacter) end
 
 function handlers.MAIL_SHOW() ctx.mail = true end
-function handlers.MAIL_CLOSED() ctx.mail = false end
+function handlers.MAIL_CLOSED() ctx.mail = false; mailCache = {} end
 function handlers.MAIL_INBOX_UPDATE()
   G.SnapshotMailItems()
-  G.ReadInvoices()
+  G.CacheInbox()
+end
+function handlers.CLOSE_INBOX_ITEM(index) G.MailClosed(index) end
+function handlers.UPDATE_INVENTORY_DURABILITY()
+  -- the repair went through: the cost dropped
+  if ctx.repairAt and type(ctx.repair) == "number" then
+    local after = Safe(GetRepairAllCost)
+    if type(after) == "number" and after < ctx.repair then ctx.repair = ctx.repair - after end
+  end
+end
+function handlers.UI_ERROR_MESSAGE(_, text)
+  if type(text) == "string" and text == ERR_NOT_ENOUGH_MONEY then
+    ctx.repairAt, ctx.taxiAt = nil, nil
+  end
+end
+function handlers.AUCTION_CANCELED(auctionID)
+  if G.AuctionCancelled(auctionID) then G.Changed("sales") end
 end
 
 function handlers.MERCHANT_SHOW()
@@ -1390,7 +1551,7 @@ end
 function handlers.AUCTION_HOUSE_CLOSED()
   ctx.ah = false
   active = nil
-  ownedSeen = nil
+  pendingPosts = {}
   G.Changed("prices")
 end
 function handlers.OWNED_AUCTIONS_UPDATED() G.SnapshotAuctions() end
@@ -1412,7 +1573,17 @@ function handlers.CHAT_MSG_MONEY(text)
     C_Timer.After(1, function() if not pendingMoney then ctx.loot = nil end end)
   end
 end
-function handlers.QUEST_TURNED_IN() ctx.quest = GetTime() end
+function handlers.QUEST_TURNED_IN(_, _, money)
+  -- the reward is exact; the purse delta skips it
+  if type(money) == "number" and money > 0 then
+    M.Record(G.MoneyStore(), M.Day(Now()), "in", "quest", money)
+    skipIn = skipIn + money
+    C_Timer.After(5, function() skipIn = 0 end)
+    G.Changed("money")
+  else
+    ctx.quest = GetTime()
+  end
+end
 function handlers.CHAT_MSG_SYSTEM(text) OnSystemMessage(text) end
 function handlers.GET_ITEM_INFO_RECEIVED() G.Changed("items") end
 

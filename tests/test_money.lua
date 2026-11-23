@@ -131,4 +131,28 @@ eq(M.DurationFrom(3600), 2, "2 h band"); eq(M.DurationFrom(5 * 3600), 8, "8 h ba
 eq(M.DurationFrom(30 * 3600, { 12, 24, 48 }), 48, "classic bands")
 eq(M.Rows({ cats = { ["out:depositlost"] = 50 } }, "out")[1].label, "Deposits lost", "lost deposits labelled")
 
+-- Invoices
+local sale = M.SaleFromInvoice(0, 28000, 300, 1400, 20)
+eq(sale.gross, 28000, "gross from buyout"); eq(sale.net, 26600, "net after the cut"); eq(sale.refund, 300, "deposit back")
+eq(sale.moneyIn, 26900, "money the mail pays"); eq(sale.unit, 1400, "unit price"); eq(sale.count, 20, "units sold")
+eq(M.SaleFromInvoice(500, 0, nil, nil, nil).gross, 500, "bid when no buyout"); eq(M.SaleFromInvoice(500, 0).count, 1, "count defaults")
+local buy = M.BuyFromInvoice(0, 12000, 20)
+eq(buy.cost, 12000, "buyer cost"); eq(buy.unit, 600, "buyer unit")
+-- Refund of a deposit comes off the deposit spend
+local rs = M.Fresh(nil)
+M.Record(rs, 100, "out", "deposit", 200); M.Record(rs, 98, "out", "deposit", 500)
+eq(M.Refund(rs, 100, "deposit", 300), 0, "refund matched")
+eq(rs.days[100]["out:deposit"], nil, "today's deposit cleared"); eq(rs.days[98]["out:deposit"], 400, "older deposit reduced")
+eq(M.Refund(rs, 100, "deposit", 1000), 600, "unmatched remainder told")
+eq(M.Refund(rs, 100, "deposit", 0), 0, "zero refund")
+-- Back-dating and durations
+eq(M.BackDate(1000000, 24, 20 * 3600), 1000000 - 4 * 3600, "posted four hours ago")
+eq(M.BackDate(1000000, nil, 5), 1000000, "unknown duration: now")
+eq(M.DurationHours(2), 8, "index 2 is 8 h"); eq(M.DurationHours(3, { 12, 24, 48 }), 48, "classic index 3"); eq(M.DurationHours(9), 24, "bad index: longest")
+local pending = { { item = 3860, qty = 20, unit = 1400 }, { item = 3860, qty = 20, unit = 1500 }, { item = 7966, qty = 1, unit = 600, id = 5 } }
+local hit, at = M.PendingMatch(pending, 3860, 20, 1490)
+eq(hit.unit, 1500, "nearest price matched"); eq(at, 2, "its index")
+eq(M.PendingMatch(pending, 7966, 1, 600), nil, "already given an id")
+eq(M.PendingMatch(pending, 3860, 5, 1400), nil, "quantity must match")
+
 if fails == 0 then print("ok") else print(fails .. " failures"); os.exit(1) end

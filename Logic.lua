@@ -1067,13 +1067,14 @@ function L.SalesSummary(entry, now)
   return count, recent and count > 0
 end
 
--- Lua pattern from a "%s" format string such as ERR_AUCTION_SOLD_S.
+-- Lua pattern from a format string such as ERR_AUCTION_SOLD_S: %s -> a text
+-- capture, %d -> a number capture ("Auction cancelled: %s (%d)").
 function L.Pattern(format)
   if type(format) ~= "string" then
     return nil
   end
   local escaped = format:gsub("([%(%)%.%+%-%*%?%[%]%^%$%%])", "%%%1")
-  escaped = escaped:gsub("%%%%s", "(.+)")
+  escaped = escaped:gsub("%%%%s", "(.+)"):gsub("%%%%d", "(%%d+)")
   return "^" .. escaped .. "$"
 end
 

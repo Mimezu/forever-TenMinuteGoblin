@@ -43,10 +43,16 @@ TenMinuteGoblinDB = {
         updated = { bags = t, bank = t, mail = t, auctions = t },
       },
       posts = {                     -- every auction posted, 90 days
-        { id = auctionID, item, key, qty, stack, unit, bid, buyout, dur = hours (2/8/24),
-          dep = deposit, est = true when the deposit is estimated, t = posted,
-          state = nil | "sold" | "expired" | "cancelled", e = ended, got = copper, back = qty returned },
+        { id = auctionID, item, key ("gr:ID:suffix" for a green, from the post hook's link), link,
+          qty, stack, unit, bid, buyout, dur = hours (2/8/24),
+          dep = deposit (exact from CalculateItemDeposit / CalculateCommodityDeposit at post time,
+                or from the seller invoice when sold), est = true while estimated,
+          t = posted (approx = true when back-dated from an auction first seen on the owned list),
+          state = nil | "sold" | "expired" | "cancelled", e = ended,
+          got = gross copper, net = gross - the house's cut, back = qty returned },
       },
+      -- Sold / expired / cancelled are read when the mail is consumed (CLOSE_INBOX_ITEM) or
+      -- from AUCTION_CANCELED; never from an owned-list diff.
     },
   },
 
@@ -58,12 +64,12 @@ TenMinuteGoblinDB = {
 
   sales = { [itemID] = { c = chat lines, m = mails, last = t, price = last amount, name } },
   salesByName = { [name] = itemID },
-  mailSeen = { [key] = t },         -- invoice dedupe, 40 days; key = "item|buyer|amount|expiry hour"
 
   calls = {                         -- the one call-state store (account-wide), 90 days
     [callId] = { state = "done" | "pass" | "later", t, done = t | nil,
       id = itemID, qty, paid = copper,
-      got = gross sale copper, gross = the same, net = gross after the 5% cut (the analyser uses net),
+      got = gross sale copper, gross = the same, net = exact from the seller invoice (gross - consignment;
+            the analyser uses net), paidExact / qtyExact = from buyer invoices when they arrive,
       from = buy callId, sold = t, soldQty },
   },
   -- Pass hides that call id for good (the analyser reissues a new id after its
@@ -82,6 +88,10 @@ TenMinuteGoblinDB = {
 Day number = `floor(time / 86400)` (UTC); week = `floor(day / 7)`.
 Categories, in: `ah vendor loot quest mail other`; out: `ahbuy deposit depositlost vendor
 repair flight training postage other`.
+Exact figures: a sale's `in:ah` is the invoice's net (bid/buyout minus consignment); its deposit
+refund is taken off `out:deposit` (newest days first), never income; `in:quest` is
+QUEST_TURNED_IN's money. The purse delta skips income already written this way. `money.flips`
+bought = buyer invoices and merchant purchases of items worth reselling; sold = seller invoices.
 
 ## Read: `TenMinuteGoblinData` (generated addon, optional)
 

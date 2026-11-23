@@ -316,6 +316,75 @@ function M.PostStats(posts)
   return s
 end
 
+-- A seller invoice (GetInboxInvoiceInfo: bid, buyout, deposit refunded,
+-- consignment = the house's cut, count sold) -> what came in.
+-- gross = the sale; net = gross - cut (income); refund = the deposit back;
+-- moneyIn = what the mail pays out; unit = gross per unit.
+function M.SaleFromInvoice(bid, buyout, deposit, consignment, count)
+  local gross = (type(buyout) == "number" and buyout > 0) and buyout or (type(bid) == "number" and bid or 0)
+  local cut = type(consignment) == "number" and consignment or 0
+  local refund = type(deposit) == "number" and deposit or 0
+  count = (type(count) == "number" and count > 0) and count or 1
+  return {
+    gross = gross, cut = cut, net = math.max(0, gross - cut), refund = refund,
+    moneyIn = gross + refund - cut, count = count, unit = math.floor(gross / count),
+  }
+end
+
+-- A buyer invoice: what was paid, per unit.
+function M.BuyFromInvoice(bid, buyout, count)
+  local cost = (type(buyout) == "number" and buyout > 0) and buyout or (type(bid) == "number" and bid or 0)
+  count = (type(count) == "number" and count > 0) and count or 1
+  return { cost = cost, count = count, unit = math.floor(cost / count) }
+end
+
+-- A refund of something spent (a deposit back): taken off the newest "out"
+-- buckets of that category within 30 days, so the spend is not overstated.
+-- Returns what could not be matched (nothing recorded to refund).
+function M.Refund(store, today, cat, amount)
+  if type(amount) ~= "number" or amount <= 0 then return 0 end
+  store = M.Fresh(store)
+  local k = key("out", cat or "other")
+  local left = amount
+  for day = today, today - 30, -1 do
+    local bucket = store.days[day]
+    if type(bucket) == "table" and (bucket[k] or 0) > 0 then
+      local take = math.min(left, bucket[k])
+      bucket[k] = bucket[k] - take
+      if bucket[k] == 0 then bucket[k] = nil end
+      left = left - take
+      if left <= 0 then return 0 end
+    end
+  end
+  return left
+end
+
+-- When an auction seen for the first time was posted: now less the time
+-- it has already run.
+function M.BackDate(now, durHours, secondsLeft)
+  if type(durHours) ~= "number" or type(secondsLeft) ~= "number" then return now end
+  return math.floor(now - math.max(0, durHours * 3600 - secondsLeft))
+end
+
+-- Duration index (1..3 as the post call gives it) -> hours.
+function M.DurationHours(index, durations)
+  durations = durations or { 2, 8, 24 }
+  return durations[tonumber(index) or 0] or durations[#durations]
+end
+
+-- A post seen on the owned list matches a hooked post (same item and
+-- quantity, nearest unit price) not yet given an auction id.
+function M.PendingMatch(pending, itemID, qty, unit)
+  local best, bestAt
+  for i, p in ipairs(pending or {}) do
+    if p.item == itemID and (p.qty or 1) == (qty or 1) and p.id == nil then
+      local d = math.abs((p.unit or 0) - (unit or 0))
+      if best == nil or d < math.abs((best.unit or 0) - (unit or 0)) then best, bestAt = p, i end
+    end
+  end
+  return best, bestAt
+end
+
 -- Hours left -> the duration it was posted with (2 / 8 / 24 on this client).
 function M.DurationFrom(secondsLeft, durations)
   durations = durations or { 2, 8, 24 }
