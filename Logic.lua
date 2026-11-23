@@ -1,0 +1,911 @@
+-- Pure helpers (no WoW API), tested with lua5.1 in tests\.
+-- Money text, price statistics, the deal filter, flip math, recipe profit,
+-- the sell word and readers for the hourly data addon.
+TenMinuteGoblin = TenMinuteGoblin or {}
+local L = {}
+TenMinuteGoblin.Logic = L
+
+L.AH_CUT = 0.95          -- the auction house keeps 5%
+L.DEPOSIT_RATE = 0.15    -- one 12 h posting: 15% of the vendor sell price
+L.DAY = 86400
+L.FRESH = 3 * 3600       -- data addon counts as fresh under 3 h
+L.RECENT_DAYS = 14       -- own sales inside this window count as evidence
+
+-- Thresholds. All money in copper.
+L.Rules = {
+  discount = 0.35,       -- a deal is at least this far under usual
+  minGain = 500,         -- 5s per unit after the cut
+  minLot = 5000,         -- and 50s over a lot of up to 20 units
+  lotSize = 20,
+  minDays = 5,           -- seen on at least this many days
+  minQty = 3,            -- median listed quantity: never a lone listing
+  maxSpread = 0.5,       -- daily minimums swing less than half of usual
+  maxAge = 1,            -- today's or yesterday's scan
+  flipMinGain = 100,     -- AH below vendor: 1s per unit
+  merchantMinGain = 2000,-- merchant item: 20s per unit after cut and deposit
+  craftMinProfit = 1000, -- 10s per craft
+  craftMargin = 0.15,    -- and 15% over the reagent cost
+  holdBelow = 0.75,      -- today under 75% of usual: hold
+  postAbove = 0.90,      -- today at 90% of usual or more: post
+  fastCoverage = 0.6,    -- seen on 60% of the window's days
+}
+
+-- The analyser owns the thresholds (TenMinuteGoblinData.rules); the table
+-- above is only the fallback. Known names map onto ours; unknown ones ride
+-- along. Returns a full rules table.
+L.RULE_NAMES = { cut = "cut", minGain = "minGain", minLot = "minLot", lotSize = "lotSize", minDays = "minDays",
+  minQty = "minQty", maxSpread = "maxSpread", maxAge = "maxAge", buyRatio = "discount", discount = "discount",
+  vendorRatio = "merchantRatio", flipMinGain = "flipMinGain", merchantMinGain = "merchantMinGain",
+  craftMinProfit = "craftMinProfit", craftMargin = "craftMargin", holdBelow = "holdBelow", postAbove = "postAbove",
+  fastCoverage = "fastCoverage" }
+function L.RulesFrom(given)
+  local rules = {}
+  for k, v in pairs(L.Rules) do rules[k] = v end
+  if type(given) == "table" then
+    for k, v in pairs(given) do
+      local ours = L.RULE_NAMES[k] or k
+      if type(v) == "number" then
+        if ours == "discount" and v > 0.5 and v <= 1 then v = 1 - v end -- buyRatio 0.65 = 35% under
+        rules[ours] = v
+      end
+    end
+  end
+  if rules.cut then L.AH_CUT = rules.cut end
+  return rules
+end
+
+---------------------------------------------------------------------------
+-- Money and time
+---------------------------------------------------------------------------
+
+local function round(n)
+  return math.floor(n + 0.5)
+end
+
+-- 123456 -> "12g 34s"; 1234 -> "12s 34c"; 5 -> "5c"; two units at most.
+function L.Money(copper)
+  if type(copper) ~= "number" then
+    return "?"
+  end
+  local sign = copper < 0 and "-" or ""
+  copper = round(math.abs(copper))
+  local g = math.floor(copper / 10000)
+  local s = math.floor(copper / 100) % 100
+  local c = copper % 100
+  if g > 0 then
+    return sign .. g .. "g" .. (s > 0 and (" " .. s .. "s") or "")
+  elseif s > 0 then
+    return sign .. s .. "s" .. (c > 0 and (" " .. c .. "c") or "")
+  end
+  return sign .. c .. "c"
+end
+
+-- Same with gold/silver/copper colour codes.
+function L.MoneyColor(copper)
+  if type(copper) ~= "number" then
+    return "|cff808080?|r"
+  end
+  local colors = { g = "ffd700", s = "c7c7cf", c = "eda55f" }
+  return (L.Money(copper):gsub("(%d+)([gsc])", function(n, unit)
+    return "|cff" .. colors[unit] .. n .. unit .. "|r"
+  end))
+end
+
+-- Signed: "+1g 20s" / "-3s".
+function L.Gain(copper)
+  if type(copper) ~= "number" then
+    return "?"
+  end
+  if copper >= 0 then
+    return "+" .. L.Money(copper)
+  end
+  return L.Money(copper)
+end
+
+-- 0 -> "now", 2400 -> "40m", 7200 -> "2h", 172800 -> "2d"
+function L.AgeText(seconds)
+  if type(seconds) ~= "number" or seconds < 0 then
+    return "?"
+  end
+  if seconds < 60 then
+    return "now"
+  elseif seconds < 3600 then
+    return math.floor(seconds / 60) .. "m"
+  elseif seconds < L.DAY then
+    return math.floor(seconds / 3600) .. "h"
+  end
+  return math.floor(seconds / L.DAY) .. "d"
+end
+
+---------------------------------------------------------------------------
+-- Statistics over Auctionator's price history
+---------------------------------------------------------------------------
+
+-- Median of a list of numbers (copy, sorted). nil when empty.
+function L.Median(list)
+  local n = #list
+  if n == 0 then
+    return nil
+  end
+  local sorted = {}
+  for i = 1, n do
+    sorted[i] = list[i]
+  end
+  table.sort(sorted)
+  if n % 2 == 1 then
+    return sorted[(n + 1) / 2]
+  end
+  return (sorted[n / 2] + sorted[n / 2 + 1]) / 2
+end
+
+-- Value at fraction p (0..1) of a sorted list.
+local function percentile(sorted, p)
+  local n = #sorted
+  if n == 0 then
+    return nil
+  end
+  local index = math.max(1, math.min(n, math.ceil(p * n)))
+  return sorted[index]
+end
+
+-- history: list of { day = n, min = copper, max = copper, qty = n|nil },
+-- any order. today: current day number. Returns nil without history.
+function L.Stats(history, today)
+  if type(history) ~= "table" or #history == 0 then
+    return nil
+  end
+  local rows = {}
+  for _, row in ipairs(history) do
+    if type(row.min) == "number" and row.min > 0 and type(row.day) == "number" then
+      table.insert(rows, row)
+    end
+  end
+  if #rows == 0 then
+    return nil
+  end
+  table.sort(rows, function(a, b) return a.day < b.day end)
+
+  local mins, qtys = {}, {}
+  local low, high
+  for _, row in ipairs(rows) do
+    table.insert(mins, row.min)
+    if type(row.qty) == "number" then
+      table.insert(qtys, row.qty)
+    end
+    low = (low == nil or row.min < low) and row.min or low
+    high = (high == nil or row.min > high) and row.min or high
+  end
+  local sortedMins = {}
+  for i, v in ipairs(mins) do sortedMins[i] = v end
+  table.sort(sortedMins)
+  local usual = L.Median(mins)
+  local spread = (percentile(sortedMins, 0.75) - percentile(sortedMins, 0.25)) / usual
+
+  -- Turnover: listed quantity fell by a fifth from one seen day to the next
+  -- while the minimum price held (not more than 10% lower). Expiry can do
+  -- the same, so this is only "likely" evidence.
+  local turnover = 0
+  for i = 2, #rows do
+    local prev, cur = rows[i - 1], rows[i]
+    if type(prev.qty) == "number" and type(cur.qty) == "number" and prev.qty > 0
+        and cur.qty <= prev.qty * 0.8 and cur.min >= prev.min * 0.9 then
+      turnover = turnover + 1
+    end
+  end
+
+  local last = rows[#rows]
+  local maxQty = 0
+  for _, q in ipairs(qtys) do
+    if q > maxQty then maxQty = q end
+  end
+  return {
+    days = #rows,
+    usual = usual,
+    low = low,
+    high = high,
+    qty = L.Median(qtys) or 0,
+    maxQty = maxQty,
+    lastDay = last.day,
+    lastMin = last.min,
+    lastQty = last.qty,
+    age = type(today) == "number" and (today - last.day) or nil,
+    spread = spread,
+    stable = spread <= 0.6,
+    turnover = turnover,
+  }
+end
+
+---------------------------------------------------------------------------
+-- Does it sell?
+---------------------------------------------------------------------------
+
+-- stats: from L.Stats (or nil). extra (all optional):
+--   own = own sales in the recent window, sold = units sold in 7 days
+--   (data addon), sells = "fast"|"slow" (data addon), rate = TSM sale rate
+--   (0..1), windowDays = history window (default 21).
+-- Returns level ("fast" | "slow" | nil) and confidence
+-- ("known" | "likely" | "unknown").
+function L.Sells(stats, extra)
+  extra = extra or {}
+  if type(extra.own) == "number" and extra.own > 0 then
+    return (extra.own >= 2) and "fast" or "slow", "known"
+  end
+  if type(extra.sold) == "number" then
+    if extra.sold >= 5 then return "fast", "known" end
+    if extra.sold >= 1 then return "slow", "known" end
+    return nil, "known"
+  end
+  if extra.sells == "fast" or extra.sells == "slow" then
+    return extra.sells, "known"
+  end
+  if type(extra.rate) == "number" then
+    if extra.rate >= 0.3 then return "fast", "known" end
+    if extra.rate > 0.05 then return "slow", "known" end
+    return nil, "known"
+  end
+  if type(stats) ~= "table" then
+    return nil, "unknown"
+  end
+  -- windowDays: the days the database was actually scanned (at most the
+  -- history window), so a gap in scanning is not read as a gap in sales.
+  local window = math.max(1, extra.windowDays or 21)
+  local coverage = stats.days / window
+  if coverage >= L.Rules.fastCoverage and ((stats.turnover >= 2 and stats.qty >= 5) or stats.qty >= 50) then
+    return "fast", "likely"
+  end
+  if stats.days >= 3 and stats.turnover >= 1 then
+    return "slow", "likely"
+  end
+  return nil, "unknown"
+end
+
+function L.SellsWord(level)
+  if level == "fast" then return "Fast" end
+  if level == "slow" then return "Slow" end
+  return "?"
+end
+
+function L.SellWeight(level)
+  if level == "fast" then return 1 end
+  if level == "slow" then return 0.5 end
+  return 0.2
+end
+
+---------------------------------------------------------------------------
+-- Deals: cheap now against usual, with steady supply
+---------------------------------------------------------------------------
+
+-- stats: L.Stats result. now: last seen minimum (copper). sells: level.
+-- Returns nil, or { now, usual, gain, off, score, sells }.
+function L.Deal(stats, now, sells, rules)
+  rules = rules or L.Rules
+  if type(stats) ~= "table" or type(now) ~= "number" or now <= 0 then
+    return nil
+  end
+  if stats.days < rules.minDays or stats.qty < rules.minQty then
+    return nil
+  end
+  if (stats.spread or 0) > rules.maxSpread then
+    return nil -- the "usual" of a swinging price is not a usual
+  end
+  if stats.age ~= nil and stats.age > rules.maxAge then
+    return nil
+  end
+  local usual = stats.usual
+  if not usual or usual <= 0 or now > usual * (1 - rules.discount) then
+    return nil
+  end
+  local gain = usual * L.AH_CUT - now
+  local units = math.min(rules.lotSize, math.max(1, stats.lastQty or stats.qty or 1))
+  local lot = gain * units
+  if gain < rules.minGain or lot < rules.minLot then
+    return nil
+  end
+  return {
+    now = now,
+    usual = usual,
+    gain = gain,
+    lot = lot,
+    units = units,
+    off = 1 - now / usual,
+    sells = sells,
+    score = lot * L.SellWeight(sells),
+  }
+end
+
+-- Sort by score, best first. showUnproven=false drops rows without sell
+-- evidence.
+function L.RankDeals(list, showUnproven)
+  local out = {}
+  for _, row in ipairs(list) do
+    if showUnproven or row.sells ~= nil then
+      table.insert(out, row)
+    end
+  end
+  table.sort(out, function(a, b)
+    if a.score ~= b.score then return a.score > b.score end
+    return (a.name or "") < (b.name or "")
+  end)
+  return out
+end
+
+---------------------------------------------------------------------------
+-- Vendor flips
+---------------------------------------------------------------------------
+
+-- (a) AH buyout below the vendor sell price.
+function L.VendorFlip(now, sellPrice, rules)
+  rules = rules or L.Rules
+  if type(now) ~= "number" or type(sellPrice) ~= "number" or now <= 0 or sellPrice <= 0 then
+    return nil
+  end
+  local gain = sellPrice - now
+  if gain < rules.flipMinGain then
+    return nil
+  end
+  return { now = now, vendor = sellPrice, gain = gain, score = gain }
+end
+
+function L.Deposit(sellPrice)
+  if type(sellPrice) ~= "number" or sellPrice <= 0 then
+    return 0
+  end
+  return math.floor(sellPrice * L.DEPOSIT_RATE)
+end
+
+-- (b) Merchant item worth buying to resell. item = { cost, usual, sells,
+-- stock (nil = unlimited), sellPrice (vendor sell, for the deposit) }.
+function L.MerchantFlip(item, rules)
+  rules = rules or L.Rules
+  if type(item) ~= "table" or type(item.cost) ~= "number" or type(item.usual) ~= "number" then
+    return nil
+  end
+  if item.cost <= 0 or item.usual <= 0 or item.sells == nil then
+    return nil
+  end
+  if item.stock ~= nil and item.stock <= 0 then
+    return nil
+  end
+  local gain = item.usual * L.AH_CUT - item.cost - L.Deposit(item.sellPrice)
+  if gain < rules.merchantMinGain then
+    return nil
+  end
+  return { gain = gain, cost = item.cost, usual = item.usual, sells = item.sells, score = gain * L.SellWeight(item.sells) }
+end
+
+-- A whole merchant: items = list of merchant items with a name. Returns nil
+-- or { gain = sum per unit, items = n, why = "Name" or "Name +2" }.
+function L.VendorMark(items, rules)
+  if type(items) ~= "table" then
+    return nil
+  end
+  local hits = {}
+  for _, item in ipairs(items) do
+    local flip = L.MerchantFlip(item, rules)
+    if flip then
+      flip.name = item.name
+      table.insert(hits, flip)
+    end
+  end
+  if #hits == 0 then
+    return nil
+  end
+  table.sort(hits, function(a, b) return a.gain > b.gain end)
+  local total = 0
+  for _, hit in ipairs(hits) do
+    total = total + hit.gain
+  end
+  local why = hits[1].name or "Items"
+  if #hits > 1 then
+    why = why .. " +" .. (#hits - 1)
+  end
+  return { gain = total, items = #hits, why = why, hits = hits }
+end
+
+---------------------------------------------------------------------------
+-- Smith Ledger
+---------------------------------------------------------------------------
+
+-- recipe = { out = itemID, n = made per craft, r = { { id = itemID, q = n }, ... } }
+-- price(id) -> { ah = usual|nil, vendor = cost|nil, sells = level|nil }
+-- Returns { cost, sells, profit, signal = "Make"|"Wait"|"Skip", incomplete }.
+function L.RecipeProfit(recipe, price, rules)
+  rules = rules or L.Rules
+  local cost, incomplete = 0, false
+  for _, reagent in ipairs(recipe.r or {}) do
+    local p = price(reagent.id) or {}
+    local unit = p.vendor
+    -- Auctionator's rule: a vendor price far above the AH is not the real cost.
+    if p.ah and (unit == nil or unit > 5 * p.ah) then
+      unit = p.ah
+    end
+    if unit == nil then
+      incomplete = true
+    else
+      cost = cost + unit * (reagent.q or 1)
+    end
+  end
+  local out = price(recipe.out) or {}
+  local made = recipe.n or 1
+  local result = { cost = cost, incomplete = incomplete, sellsLevel = out.sells }
+  if not out.ah then
+    result.signal = "Skip"
+    return result
+  end
+  result.sells = out.ah * made
+  result.profit = result.sells * L.AH_CUT - cost
+  if incomplete then
+    result.signal = "Wait"
+  elseif result.profit <= 0 then
+    result.signal = "Skip"
+  elseif result.profit >= rules.craftMinProfit and result.profit >= cost * rules.craftMargin and out.sells ~= nil then
+    result.signal = "Make"
+  else
+    result.signal = "Wait"
+  end
+  return result
+end
+
+local SIGNAL_ORDER = { Make = 1, Wait = 2, Skip = 3 }
+
+-- rows: { signal, profit, name }. Make first, then by profit.
+function L.RankRecipes(rows)
+  table.sort(rows, function(a, b)
+    local sa, sb = SIGNAL_ORDER[a.signal] or 9, SIGNAL_ORDER[b.signal] or 9
+    if sa ~= sb then return sa < sb end
+    if (a.profit or -math.huge) ~= (b.profit or -math.huge) then
+      return (a.profit or -math.huge) > (b.profit or -math.huge)
+    end
+    return (a.name or "") < (b.name or "")
+  end)
+  return rows
+end
+
+---------------------------------------------------------------------------
+-- Sell helper
+---------------------------------------------------------------------------
+
+-- now: today's minimum (nil when nothing is listed), usual: median,
+-- vendorSell: the vendor's buy price, sells: level, bound: soulbound.
+-- Returns "Post" | "Hold" | "Vendor" | nil (no data).
+function L.SellWord(now, usual, vendorSell, sells, bound, rules)
+  rules = rules or L.Rules
+  vendorSell = type(vendorSell) == "number" and vendorSell or 0
+  if bound then
+    return vendorSell > 0 and "Vendor" or nil
+  end
+  local ahNet = ((type(now) == "number" and now > 0) and now or usual or 0) * L.AH_CUT
+  if vendorSell > 0 and vendorSell >= ahNet then
+    return "Vendor"
+  end
+  if type(usual) ~= "number" or usual <= 0 then
+    return nil
+  end
+  if type(now) ~= "number" or now <= 0 then
+    return "Post" -- nothing listed: no competition
+  end
+  if now >= usual * rules.postAbove then
+    return "Post"
+  end
+  if now < usual * rules.holdBelow then
+    return "Hold"
+  end
+  return (sells == "fast") and "Post" or "Hold"
+end
+
+---------------------------------------------------------------------------
+-- The hourly data addon (TenMinuteGoblinData), optional
+---------------------------------------------------------------------------
+
+-- Returns nil when absent or malformed, else { age, fresh, items, advice,
+-- vendors, source, updated }.
+function L.ReadData(data, now)
+  if type(data) ~= "table" or data.version ~= 1 or type(data.updated) ~= "number" then
+    return nil
+  end
+  if type(data.items) ~= "table" then
+    return nil
+  end
+  local age = math.max(0, (now or data.updated) - data.updated)
+  return {
+    age = age,
+    fresh = age < L.FRESH,
+    items = data.items,
+    advice = type(data.advice) == "table" and data.advice or {},
+    vendors = type(data.vendors) == "table" and data.vendors or {},
+    source = data.source,
+    updated = data.updated,
+  }
+end
+
+L.ADVICE_KEYS = { "sell", "hold", "buy", "vendor", "craft", "farm" }
+L.ADVICE_LABELS = { sell = "Sell", hold = "Hold", buy = "Buy", vendor = "Vendor", craft = "Craft", farm = "Farm" }
+-- The verb a list implies when a row has no act of its own.
+L.ADVICE_ACTS = { sell = "post", hold = "hold", buy = "buy", vendor = "vendor", craft = "craft", farm = "farm" }
+L.ACT_WORDS = { buy = "Buy", post = "Post", hold = "Hold", craft = "Craft", visit = "Visit", farm = "Farm", vendor = "Vendor",
+  learn = "Get", mail = "Send" }
+
+-- Minutes a call takes, by act (the briefing's estimate).
+L.ACT_MINUTES = { buy = 2, post = 2, hold = 0, craft = 3, visit = 5, farm = 10, vendor = 2, learn = 5, mail = 2 }
+
+-- Goblin mode: 1 Adventure (a few calls on the way), 2 Detours, 3 Goblin
+-- (everything). Calls carry tier 1..3 (missing = 1); a mode shows calls
+-- with tier <= mode, and Adventure keeps the sheet short.
+L.MODES = { "Adventure", "Detours", "Goblin" }
+L.MODE_CAP = { 4, 8, nil }
+function L.Mode(value)
+  value = tonumber(value)
+  if value == 2 or value == 3 then return value end
+  return 1
+end
+function L.InMode(tier, mode)
+  tier = tonumber(tier) or 1
+  return tier <= L.Mode(mode)
+end
+
+-- The analyser's calls, one list: { id, call, act, qty, price, until, gain,
+-- why, key (advice list), state, done }. Expired calls are dropped, passed
+-- calls too, calls put off (state "later") since sessionStart, and calls
+-- above the goblin mode (nil mode: all). Ordered by gain, then list order;
+-- done calls last. Adventure and Detours cap the open calls.
+function L.Calls(advice, now, outcomes, sessionStart, mode)
+  local calls = {}
+  if type(advice) ~= "table" then
+    return calls
+  end
+  outcomes = outcomes or {}
+  for _, key in ipairs(L.ADVICE_KEYS) do
+    local list = advice[key]
+    if type(list) == "table" then
+      for index, row in ipairs(list) do
+        if type(row) == "table" and (row["until"] == nil or now == nil or row["until"] > now) then
+          local id = row.call or (key .. ":" .. tostring(row.id or row.recipe or index))
+          local outcome = type(outcomes[id]) == "table" and outcomes[id] or nil
+          local state = outcome and (outcome.state or (outcome.done and "done")) or nil
+          local hidden = state == "pass"
+            or (state == "later" and sessionStart ~= nil and (outcome.t or 0) >= sessionStart)
+            or (mode ~= nil and not L.InMode(row.tier, mode))
+          if not hidden then
+          table.insert(calls, {
+            id = row.id,
+            recipe = row.recipe,
+            call = id,
+            key = key,
+            act = row.act or L.ADVICE_ACTS[key],
+            qty = row.qty,
+            price = row.price,
+            ["until"] = row["until"],
+            gain = row.gain,
+            why = row.why,
+            name = row.name,
+            from = row.from,
+            who = row.who,
+            where = row.where,
+            hold = row.hold,
+            tier = tonumber(row.tier) or 1,
+            minutes = tonumber(row.mins or row.minutes) or L.ACT_MINUTES[row.act or L.ADVICE_ACTS[key]] or 2,
+            state = state,
+            done = state == "done" and (outcome.done or outcome.t) or nil,
+            order = index,
+          })
+          end
+        end
+      end
+    end
+  end
+  -- Open calls first; farming (gain per hour) after the market calls.
+  table.sort(calls, function(a, b)
+    if (a.done ~= nil) ~= (b.done ~= nil) then return a.done == nil end
+    if (a.key == "farm") ~= (b.key == "farm") then return a.key ~= "farm" end
+    local ga, gb = a.gain or 0, b.gain or 0
+    if ga ~= gb then return ga > gb end
+    if a.key ~= b.key then return a.key < b.key end
+    return a.order < b.order
+  end)
+  local cap = mode ~= nil and L.MODE_CAP[L.Mode(mode)] or nil
+  if cap then
+    local kept, open = {}, 0
+    for _, call in ipairs(calls) do
+      if call.done ~= nil then
+        table.insert(kept, call)
+      elseif open < cap then
+        open = open + 1
+        table.insert(kept, call)
+      end
+    end
+    calls = kept
+  end
+  return calls
+end
+
+-- Calls for this character first; calls for another (`who`) apart.
+function L.SplitCalls(calls, me)
+  local mine, others = {}, {}
+  for _, call in ipairs(calls or {}) do
+    if call.who == nil or me == nil or call.who == me then
+      table.insert(mine, call)
+    else
+      table.insert(others, call)
+    end
+  end
+  return mine, others
+end
+
+-- "Buy 20 · ≤ 9s", "Post 12 · 4s 50c", "Craft 5", "Visit", "Hold", "Get"
+function L.CallText(call)
+  local word = L.ACT_WORDS[call.act] or L.ACT_WORDS[L.ADVICE_ACTS[call.key] or "buy"] or "Do"
+  local text = word
+  if type(call.qty) == "number" and call.qty > 0 then
+    text = text .. " " .. call.qty
+  end
+  if type(call.price) == "number" and call.price > 0 then
+    local sep = (call.act == "buy") and " \194\183 \226\137\164 " or " \194\183 "
+    text = text .. sep .. L.Money(call.price)
+  end
+  return text
+end
+
+-- "6 calls · ~12 min · +3g" (open calls only, farming's per-hour gain left
+-- out). nil without calls.
+function L.CallsBrief(calls)
+  local n, gain, minutes = 0, 0, 0
+  for _, call in ipairs(calls or {}) do
+    if call.done == nil then
+      n = n + 1
+      minutes = minutes + (call.minutes or 0)
+      if call.key ~= "farm" then
+        gain = gain + (type(call.gain) == "number" and call.gain or 0)
+      end
+    end
+  end
+  if n == 0 then
+    return nil
+  end
+  local text = n .. (n == 1 and " call" or " calls")
+  if minutes > 0 then
+    text = text .. " \194\183 ~" .. minutes .. " min"
+  end
+  if gain > 0 then
+    text = text .. " \194\183 " .. L.Gain(gain)
+  end
+  return text
+end
+
+-- Record what the player did with a call: "done" | "pass" | "later".
+function L.SetCallState(outcomes, callId, state, now, extra)
+  if type(outcomes) ~= "table" or type(callId) ~= "string" then
+    return nil
+  end
+  local o = type(outcomes[callId]) == "table" and outcomes[callId] or {}
+  o.state = state
+  o.t = now
+  if state == "done" then
+    o.done = now
+  else
+    o.done = nil
+  end
+  for k, v in pairs(extra or {}) do
+    o[k] = v
+  end
+  outcomes[callId] = o
+  return o
+end
+
+-- Profit of finished calls from `fromTime`: got - paid, summed. A sell call
+-- with `from` closes its buy call: got minus what that buy paid. A buy
+-- without a sale yet is still held and does not count.
+function L.CallsProfit(outcomes, fromTime)
+  local total, n = 0, 0
+  for _, o in pairs(outcomes or {}) do
+    if type(o) == "table" and (o.state == "done" or o.state == nil) and type(o.done) == "number" and (fromTime == nil or o.done >= fromTime) then
+      if type(o.from) == "string" then
+        local buy = outcomes[o.from]
+        total = total + (o.got or 0) - (type(buy) == "table" and buy.paid or 0)
+        n = n + 1
+      elseif type(o.got) == "number" then
+        total = total + o.got - (o.paid or 0)
+        n = n + 1
+      end
+    end
+  end
+  return total, n
+end
+
+-- Units bought for a call and not sold yet: { { call, id, qty, paid } },
+-- biggest first.
+function L.Holding(outcomes)
+  local list = {}
+  for callId, o in pairs(outcomes or {}) do
+    if type(o) == "table" and o.state == "done" and type(o.paid) == "number" and o.paid > 0 and not o.sold and o.from == nil then
+      table.insert(list, { call = callId, id = o.id, qty = o.qty or 1, paid = o.paid })
+    end
+  end
+  table.sort(list, function(a, b) return a.paid > b.paid end)
+  return list
+end
+
+-- The buy call an item in the bags belongs to (held for a flip), or nil.
+function L.HeldFor(outcomes, itemID)
+  for callId, o in pairs(outcomes or {}) do
+    if type(o) == "table" and o.state == "done" and o.id == itemID and type(o.paid) == "number" and not o.sold and o.from == nil then
+      return callId, o
+    end
+  end
+  return nil
+end
+
+-- Headline notes: at most 3 short strings.
+function L.Notes(advice)
+  local out = {}
+  local notes = type(advice) == "table" and advice.notes
+  if type(notes) == "table" then
+    for _, note in ipairs(notes) do
+      if type(note) == "string" and note ~= "" and #out < 3 then
+        table.insert(out, note)
+      end
+    end
+  end
+  return out
+end
+
+-- The analyser's per-item extras worth a word: "Post 14s · Min 11s · Sell before Tuesday"
+function L.ItemNote(item)
+  if type(item) ~= "table" then
+    return nil
+  end
+  local parts = {}
+  if type(item.post) == "number" and item.post > 0 then
+    table.insert(parts, "Post " .. L.Money(item.post))
+  end
+  if type(item.floor) == "number" and item.floor > 0 then
+    table.insert(parts, "Min " .. L.Money(item.floor))
+  end
+  if type(item.note) == "string" and item.note ~= "" then
+    table.insert(parts, item.note)
+  end
+  if #parts == 0 then
+    return nil
+  end
+  return table.concat(parts, " \194\183 ")
+end
+
+function L.AdviceCounts(advice)
+  local counts = {}
+  for _, key in ipairs(L.ADVICE_KEYS) do
+    local list = type(advice) == "table" and advice[key]
+    counts[key] = type(list) == "table" and #list or 0
+  end
+  return counts
+end
+
+-- Rows for the briefing: { { key, label, n }, ... }, zeros skipped.
+function L.BriefingRows(counts)
+  local rows = {}
+  for _, key in ipairs(L.ADVICE_KEYS) do
+    local n = counts and counts[key] or 0
+    if n > 0 then
+      table.insert(rows, { key = key, label = L.ADVICE_LABELS[key], n = n })
+    end
+  end
+  return rows
+end
+
+-- Which source wins: the one updated most recently. candidates = list of
+-- { name, updated }. nil entries are skipped.
+function L.Freshest(candidates)
+  local best
+  for _, c in pairs(candidates or {}) do
+    if type(c) == "table" and type(c.updated) == "number" and (best == nil or c.updated > best.updated) then
+      best = c
+    end
+  end
+  return best
+end
+
+---------------------------------------------------------------------------
+-- Inventory, sales and merchants (saved-variable helpers)
+---------------------------------------------------------------------------
+
+-- Total of one item over the snapshot's places.
+function L.Holdings(inventory, itemID)
+  if type(inventory) ~= "table" then
+    return 0
+  end
+  local total = 0
+  for _, place in ipairs({ "bags", "bank", "mail" }) do
+    local map = inventory[place]
+    if type(map) == "table" and type(map[itemID]) == "number" then
+      total = total + map[itemID]
+    end
+  end
+  local auctions = inventory.auctions
+  if type(auctions) == "table" and type(auctions[itemID]) == "table" then
+    total = total + (auctions[itemID].n or 0)
+  end
+  return total
+end
+
+-- entry = { c = chat lines, m = mails, last = time, price = last unit price }
+-- Returns count, recent (sold inside the recent window).
+function L.SalesSummary(entry, now)
+  if type(entry) ~= "table" then
+    return 0, false
+  end
+  local count = math.max(entry.c or 0, entry.m or 0)
+  local recent = type(entry.last) == "number" and now ~= nil and (now - entry.last) <= L.RECENT_DAYS * L.DAY
+  return count, recent and count > 0
+end
+
+-- Lua pattern from a "%s" format string such as ERR_AUCTION_SOLD_S.
+function L.Pattern(format)
+  if type(format) ~= "string" then
+    return nil
+  end
+  local escaped = format:gsub("([%(%)%.%+%-%*%?%[%]%^%$%%])", "%%%1")
+  escaped = escaped:gsub("%%%%s", "(.+)")
+  return "^" .. escaped .. "$"
+end
+
+-- Dedupe key for a seller invoice: the same sale read twice is one sale.
+function L.MailKey(itemName, buyer, amount, daysLeft)
+  return table.concat({ tostring(itemName), tostring(buyer), tostring(amount or 0),
+    tostring(math.floor((daysLeft or 0) + 0.5)) }, "|")
+end
+
+-- "Creature-0-4234-1-123-3344-000A1B2C3D" -> 3344
+function L.NpcID(guid)
+  if type(guid) ~= "string" then
+    return nil
+  end
+  local kind, id = guid:match("^(%a+)%-%d+%-%d+%-%d+%-%d+%-(%d+)%-")
+  if kind == "Creature" or kind == "Vehicle" or kind == "GameObject" then
+    return tonumber(id)
+  end
+  return nil
+end
+
+-- Items of a saved merchant that can be judged: list for L.VendorMark.
+-- merchant = { items = { [id] = { cost, stack, limited } } },
+-- price(id) -> { ah, sells, sellPrice }, name(id) -> string|nil.
+function L.MerchantItems(merchant, price, name)
+  local list = {}
+  if type(merchant) ~= "table" or type(merchant.items) ~= "table" then
+    return list
+  end
+  for id, entry in pairs(merchant.items) do
+    local p = price(id) or {}
+    table.insert(list, {
+      id = id,
+      name = name and name(id) or tostring(id),
+      cost = entry.cost,
+      usual = p.ah,
+      sells = p.sells,
+      sellPrice = p.sellPrice,
+      stock = entry.limited,
+    })
+  end
+  table.sort(list, function(a, b) return (a.name or "") < (b.name or "") end)
+  return list
+end
+
+-- The session's gold line: "+1g 20s" from the money at login.
+function L.SessionGain(startMoney, money)
+  if type(startMoney) ~= "number" or type(money) ~= "number" then
+    return nil
+  end
+  return money - startMoney
+end
+
+-- Pages of a fixed size for a gamepad-friendly list.
+function L.Page(list, page, size)
+  size = size or 8
+  local pages = math.max(1, math.ceil(#list / size))
+  page = math.max(1, math.min(page or 1, pages))
+  local rows = {}
+  for i = (page - 1) * size + 1, math.min(#list, page * size) do
+    table.insert(rows, list[i])
+  end
+  return rows, page, pages
+end
+
+return L

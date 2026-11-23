@@ -1,0 +1,1377 @@
+-- The game side: saved variables (per character and account-wide), captures
+-- (bags, bank, mail, auctions, merchants, trainers, recipes, own sales,
+-- money), the deal scan, the tooltip line, merchant badges, the one call
+-- action, the public API and /goblin. The window is in UI.lua.
+-- Field definitions: docs\CONTRACT.md.
+local ADDON = ...
+local G = TenMinuteGoblin
+local L, P, M = G.Logic, G.Prices, G.MoneyLog
+
+local db    -- TenMinuteGoblinDB (account)
+local me    -- db.chars[myKey] (this character)
+local myKey
+local session = { start = 0, money = 0, loginTime = 0 }
+G.session = session
+
+local function Safe(fn, ...)
+  if type(fn) ~= "function" then return nil end
+  local ok, a, b, c, d, e, f, g, h = pcall(fn, ...)
+  if ok then return a, b, c, d, e, f, g, h end
+  return nil
+end
+G.Safe = Safe
+
+local function Now() return time() end
+
+local function Print(text)
+  print("|cffffd200Goblin:|r " .. tostring(text))
+end
+G.Print = Print
+
+---------------------------------------------------------------------------
+-- Saved variables
+---------------------------------------------------------------------------
+
+-- A stable key for this character: "name-lastname" (Forever gives the last
+-- name where the realm goes; GetRealmName can be empty), else the GUID.
+local function CharKey()
+  local name, last = Safe(UnitFullName, "player")
+  name = type(name) == "string" and name ~= "" and name or Safe(UnitName, "player")
+  if type(last) == "string" and last ~= "" then
+    return ((name .. "-" .. last):gsub("%s", ""):lower())
+  end
+  local realm = Safe(GetNormalizedRealmName) or Safe(GetRealmName)
+  if type(realm) == "string" and realm ~= "" and type(name) == "string" then
+    return ((name .. "-" .. realm):gsub("%s", ""):lower())
+  end
+  local guid = Safe(UnitGUID, "player")
+  return type(guid) == "string" and guid or (name or "unknown")
+end
+
+local function Ensure(t, ...)
+  for _, k in ipairs({ ... }) do
+    if type(t[k]) ~= "table" then t[k] = {} end
+  end
+end
+
+local function InitDB()
+  if type(TenMinuteGoblinDB) ~= "table" then TenMinuteGoblinDB = {} end
+  db = TenMinuteGoblinDB
+  db.version = 1
+  db.mode = L.Mode(db.mode)
+  Ensure(db, "settings", "chars", "merchants", "visited", "calls", "money", "sales", "salesByName", "mailSeen")
+  Ensure(db.money, "chars", "flips")
+  if db.settings.showUnproven == nil then db.settings.showUnproven = false end
+  if db.settings.briefing == nil then db.settings.briefing = true end
+  if db.settings.tooltip == nil then db.settings.tooltip = true end
+  myKey = CharKey()
+  if type(db.chars[myKey]) ~= "table" then db.chars[myKey] = {} end
+  me = db.chars[myKey]
+  Ensure(me, "inventory", "recipes", "professions", "trainers", "zones", "posts")
+  Ensure(me.inventory, "bags", "bank", "auctions", "mail", "greens", "updated")
+  M.PostsPrune(me.posts, Now())
+  me.name = Safe(UnitName, "player") or me.name
+  me.class = select(2, Safe(UnitClass, "player")) or me.class
+  me.seen = Now()
+  db.money.chars[myKey] = M.Fresh(db.money.chars[myKey])
+  M.Compact(db.money.chars[myKey], M.Day(Now()))
+  local cutoff = Now() - 40 * L.DAY
+  for key, t in pairs(db.mailSeen) do
+    if type(t) ~= "number" or t < cutoff then db.mailSeen[key] = nil end
+  end
+  G.db, G.me = db, me
+end
+
+function G.DB() return db end
+function G.Me() return me, myKey end
+function G.CharKey() return myKey end
+
+-- Other characters' records (name -> record), for the Ledger and Money.
+function G.Chars()
+  local list = {}
+  for key, rec in pairs(db.chars) do
+    table.insert(list, { key = key, name = rec.name or key, rec = rec, mine = key == myKey })
+  end
+  table.sort(list, function(a, b)
+    if a.mine ~= b.mine then return a.mine end
+    return a.name < b.name
+  end)
+  return list
+end
+
+---------------------------------------------------------------------------
+-- Change notices: the window and other addons listen
+---------------------------------------------------------------------------
+
+local listeners, marksListeners = {}, {}
+local pendingChange
+
+-- what: prices | inventory | sales | merchants | recipes | money | calls | mode | items
+function G.Changed(what)
+  pendingChange = pendingChange or {}
+  pendingChange[what or "all"] = true
+  if pendingChange.timer then return end
+  pendingChange.timer = true
+  C_Timer.After(0.2, function()
+    local what = pendingChange
+    pendingChange = nil
+    for _, fn in ipairs(listeners) do Safe(fn, what) end
+    if what.prices or what.merchants or what.mode or what.all then
+      for _, fn in ipairs(marksListeners) do Safe(fn) end
+    end
+  end)
+end
+
+function G.OnChange(fn)
+  if type(fn) == "function" then table.insert(listeners, fn) end
+end
+
+---------------------------------------------------------------------------
+-- Rules: the analyser's, else the fallback
+---------------------------------------------------------------------------
+
+local rulesCache, rulesAt
+function G.Rules()
+  local data = P.Data()
+  local stamp = data and data.updated or 0
+  if not rulesCache or rulesAt ~= stamp then
+    local raw = P.env.data()
+    rulesCache = L.RulesFrom(type(raw) == "table" and raw.rules or nil)
+    rulesAt = stamp
+  end
+  return rulesCache
+end
+
+---------------------------------------------------------------------------
+-- Items (one place for names and prices of items)
+---------------------------------------------------------------------------
+
+local itemInfo = C_Item and C_Item.GetItemInfo or GetItemInfo
+local itemInfoInstant = C_Item and C_Item.GetItemInfoInstant or GetItemInfoInstant
+
+-- name, link, quality, icon, sellPrice, bindType, classID, subClassID (nil until cached)
+function G.Item(itemID)
+  if type(itemID) ~= "number" then return nil end
+  local name, link, quality, _, _, _, _, _, _, icon, sellPrice, classID, subClassID, bindType = Safe(itemInfo, itemID)
+  if not name then
+    if C_Item and C_Item.RequestLoadItemDataByID then Safe(C_Item.RequestLoadItemDataByID, itemID) end
+    local _, _, _, _, instantIcon = Safe(itemInfoInstant, itemID)
+    return nil, nil, nil, instantIcon
+  end
+  return name, link, quality, icon, sellPrice, bindType, classID, subClassID
+end
+
+function G.ItemName(itemID, suffix)
+  local name = G.Item(itemID)
+  if not name then return nil end
+  return suffix and (name .. " " .. suffix) or name
+end
+
+function G.SellPrice(itemID)
+  local _, _, _, _, sellPrice = G.Item(itemID)
+  return type(sellPrice) == "number" and sellPrice > 0 and sellPrice or nil
+end
+
+local function ItemIDFromLink(link)
+  return type(link) == "string" and tonumber(link:match("item:(%d+)")) or nil
+end
+G.ItemIDFromLink = ItemIDFromLink
+
+-- Auctionator's keys for a link: { "gr:ID:suffix", "ID" } or { "ID" }.
+local function KeysFromLink(link)
+  local A = Auctionator
+  local id = ItemIDFromLink(link)
+  if A and A.Utilities and A.Utilities.DBKeyFromLink then
+    local result
+    Safe(A.Utilities.DBKeyFromLink, link, function(keys) result = keys end)
+    if type(result) == "table" and #result > 0 then return result end
+  end
+  return id and { tostring(id) } or nil
+end
+G.KeysFromLink = KeysFromLink
+
+---------------------------------------------------------------------------
+-- Price layer wiring and the goblin mode
+---------------------------------------------------------------------------
+
+local function AHOpen()
+  return AuctionHouseFrame ~= nil and AuctionHouseFrame:IsShown()
+end
+G.AHOpen = AHOpen
+
+P.env.ahOpen = AHOpen
+P.env.sales = function() return db and db.sales end
+P.env.sellPrice = G.SellPrice
+
+function G.Mode() return L.Mode(db and db.mode) end
+function G.SetMode(value)
+  if not db then return end
+  db.mode = L.Mode(value)
+  G.Changed("mode")
+end
+
+---------------------------------------------------------------------------
+-- The deal scan: every key, in chunks, off the frame
+---------------------------------------------------------------------------
+
+local scan = { running = false, results = nil, at = 0 }
+G.scan = scan
+local CHUNK = 250
+
+-- callback(results): results = { deals, flips, keys } when finished.
+function G.Scan(callback)
+  if scan.running then
+    if callback then table.insert(scan.waiting, callback) end
+    return
+  end
+  if scan.results and (Now() - scan.at) < 20 and not scan.dirty then
+    if callback then callback(scan.results) end
+    return
+  end
+  scan.running, scan.dirty = true, false
+  scan.waiting = { callback }
+  local keys = P.Keys()
+  local rules = G.Rules()
+  local index = 1
+  local deals, flips = {}, {}
+  local function Finish()
+    scan.running = false
+    table.sort(flips, function(a, b) return a.score > b.score end)
+    scan.results = { deals = L.RankDeals(deals, true), flips = flips, keys = #keys }
+    scan.at = Now()
+    local waiting = scan.waiting
+    scan.waiting = nil
+    for _, fn in ipairs(waiting) do if fn then Safe(fn, scan.results) end end
+  end
+  local function Step()
+    local stop = math.min(#keys, index + CHUNK - 1)
+    for i = index, stop do
+      local key = keys[i]
+      local itemID = P.KeyItem(key)
+      if itemID then
+        local now = P.Now(key)
+        if now then
+          local level, conf = P.Sells(key)
+          local deal = L.Deal(P.Stats(key), now, level, rules)
+          if deal then
+            deal.key, deal.id, deal.suffix, deal.conf = key, itemID, P.KeySuffix(key), conf
+            deal.name = G.ItemName(itemID, deal.suffix)
+            table.insert(deals, deal)
+          end
+          local sellPrice = G.SellPrice(itemID)
+          local flip = sellPrice and L.VendorFlip(now, sellPrice, rules)
+          if flip then
+            flip.key, flip.id, flip.suffix = key, itemID, P.KeySuffix(key)
+            flip.name = G.ItemName(itemID, flip.suffix)
+            table.insert(flips, flip)
+          end
+        end
+      end
+    end
+    index = stop + 1
+    if index > #keys then Finish() else C_Timer.After(0, Step) end
+  end
+  Step()
+end
+
+---------------------------------------------------------------------------
+-- Auctionator: the one search helper, the scan
+---------------------------------------------------------------------------
+
+function G.Search(name)
+  if type(name) ~= "string" or name == "" then return false end
+  if not AHOpen() then
+    Print("Open the auction house")
+    return false
+  end
+  local api = Auctionator and Auctionator.API and Auctionator.API.v1
+  if not (api and api.MultiSearchExact) then return false end
+  return pcall(api.MultiSearchExact, P.ID, { name })
+end
+
+function G.StartScan()
+  if not AHOpen() then
+    Print("Open the auction house")
+    return false
+  end
+  local A = Auctionator
+  if not (A and A.State) then return false end
+  local replicate = A.Config and A.Config.Get and A.Config.Options and Safe(A.Config.Get, A.Config.Options.REPLICATE_SCAN)
+  local frame = replicate and A.State.FullScanFrameRef or A.State.IncrementalScanFrameRef or A.State.FullScanFrameRef
+  if frame and frame.InitiateScan then return pcall(frame.InitiateScan, frame) end
+  return false
+end
+
+local function HookAuctionator()
+  local api = Auctionator and Auctionator.API and Auctionator.API.v1
+  if api and api.RegisterForDBUpdate then
+    Safe(api.RegisterForDBUpdate, P.ID, function()
+      P.Invalidate()
+      scan.dirty = true
+      G.Changed("prices")
+    end)
+  end
+end
+
+---------------------------------------------------------------------------
+-- Inventory snapshot (this character)
+---------------------------------------------------------------------------
+
+local containerSlots = C_Container and C_Container.GetContainerNumSlots or GetContainerNumSlots
+local containerItem = C_Container and C_Container.GetContainerItemInfo
+
+local function ReadBags(first, last, map, greens)
+  for bag = first, last do
+    for slot = 1, (Safe(containerSlots, bag) or 0) do
+      local info = containerItem and Safe(containerItem, bag, slot)
+      if type(info) == "table" and info.itemID then
+        local count = info.stackCount or 1
+        map[info.itemID] = (map[info.itemID] or 0) + count
+        if greens and info.hyperlink then
+          local keys = KeysFromLink(info.hyperlink)
+          if keys and keys[1] and keys[1]:match("^gr:") then
+            greens[keys[1]] = (greens[keys[1]] or 0) + count
+          end
+        end
+      end
+    end
+  end
+end
+
+local bagTimer
+function G.SnapshotBags()
+  bagTimer = nil
+  local bags, greens = {}, {}
+  ReadBags(0, NUM_BAG_SLOTS or 4, bags, greens)
+  me.inventory.bags, me.inventory.greens = bags, greens
+  me.inventory.updated.bags = Now()
+  me.gold = GetMoney()
+  G.Changed("inventory")
+  G.CheckBuyCalls()
+end
+
+local function SnapshotBagsSoon()
+  if bagTimer then return end
+  bagTimer = true
+  C_Timer.After(3, G.SnapshotBags)
+end
+
+function G.SnapshotBank()
+  local bank = {}
+  local bankBag = BANK_CONTAINER or (Enum and Enum.BagIndex and Enum.BagIndex.Bank) or -1
+  ReadBags(bankBag, bankBag, bank)
+  local first = (NUM_BAG_SLOTS or 4) + 1
+  ReadBags(first, first + (NUM_BANKBAGSLOTS or 6) - 1, bank)
+  if Enum and Enum.BagIndex and Enum.BagIndex.Reagentbank then
+    ReadBags(Enum.BagIndex.Reagentbank, Enum.BagIndex.Reagentbank, bank)
+  end
+  me.inventory.bank = bank
+  me.inventory.updated.bank = Now()
+  G.Changed("inventory")
+end
+
+function G.SnapshotMailItems()
+  local mail = {}
+  for i = 1, (Safe(GetInboxNumItems) or 0) do
+    for j = 1, (ATTACHMENTS_MAX_RECEIVE or 16) do
+      local name, itemID, _, count = Safe(GetInboxItem, i, j)
+      if name and itemID then mail[itemID] = (mail[itemID] or 0) + (count or 1) end
+    end
+  end
+  me.inventory.mail = mail
+  me.inventory.updated.mail = Now()
+end
+
+-- Durations this client offers (Auctionator's constants: 2 / 8 / 24 h here).
+local function Durations()
+  local D = Auctionator and Auctionator.Constants and Auctionator.Constants.Durations
+  if type(D) == "table" and D.Short and D.Medium and D.Long then return { D.Short, D.Medium, D.Long } end
+  return { 2, 8, 24 }
+end
+
+local ownedSeen -- auctionID -> true from the last owned list (this AH visit)
+
+function G.SnapshotAuctions()
+  if not (C_AuctionHouse and C_AuctionHouse.GetNumOwnedAuctions) then return end
+  local auctions, ids = {}, {}
+  local sold = {}
+  for i = 1, (Safe(C_AuctionHouse.GetNumOwnedAuctions) or 0) do
+    local info = Safe(C_AuctionHouse.GetOwnedAuctionInfo, i)
+    if type(info) == "table" and info.itemKey and info.itemKey.itemID then
+      local id = info.itemKey.itemID
+      if info.status == 1 then
+        sold[info.auctionID or 0] = true
+      else
+        local entry = auctions[id] or { n = 0 }
+        entry.n = entry.n + (info.quantity or 1)
+        if info.buyoutAmount and info.quantity and info.quantity > 0 then
+          entry.price = math.floor(info.buyoutAmount / info.quantity)
+        end
+        auctions[id] = entry
+      end
+      if info.auctionID then
+        ids[info.auctionID] = true
+        -- a post not seen before: record it
+        if ownedSeen and not ownedSeen[info.auctionID] and info.status ~= 1 then
+          local qty = info.quantity or 1
+          local sellPrice = G.SellPrice(id)
+          local dur = M.DurationFrom(info.timeLeftSeconds, Durations())
+          local key = tostring(id)
+          M.PostRecord(me.posts, {
+            id = info.auctionID, item = id, key = key, qty = qty, stack = qty,
+            unit = (info.buyoutAmount and info.buyoutAmount > 0) and math.floor(info.buyoutAmount / qty) or nil,
+            bid = info.bidAmount, buyout = info.buyoutAmount, dur = dur,
+            dep = L.Deposit(sellPrice) * qty * math.max(1, dur / Durations()[1]), est = true, t = Now(),
+          })
+        end
+      end
+    end
+  end
+  -- gone while we watched, and not sold: cancelled
+  if ownedSeen then
+    for auctionID in pairs(ownedSeen) do
+      if not ids[auctionID] and not sold[auctionID] then
+        for _, p in ipairs(me.posts) do
+          if p.id == auctionID and p.state == nil then p.state, p.e = "cancelled", Now() end
+        end
+      end
+    end
+  end
+  ownedSeen = ids
+  me.inventory.auctions = auctions
+  me.inventory.updated.auctions = Now()
+  G.Changed("inventory")
+  G.CheckPostCalls()
+end
+
+-- Units of an item held anywhere on the account (bags, bank, mail, auctions).
+function G.Holdings(itemID)
+  local total = 0
+  for _, rec in pairs(db.chars) do
+    total = total + L.Holdings(rec.inventory, itemID)
+  end
+  return total
+end
+
+---------------------------------------------------------------------------
+-- Professions, zones, trainers (this character)
+---------------------------------------------------------------------------
+
+function G.SnapshotCharacter()
+  me.level = Safe(UnitLevel, "player") or me.level
+  me.gold = GetMoney()
+  if type(GetProfessions) == "function" and type(GetProfessionInfo) == "function" then
+    local a, b, _, fishing, cooking = Safe(GetProfessions)
+    for _, index in ipairs({ a, b, fishing, cooking }) do
+      if type(index) == "number" then
+        local name, _, skill, max = Safe(GetProfessionInfo, index)
+        if name then me.professions[name] = { skill = skill, max = max, t = Now() } end
+      end
+    end
+  elseif type(GetNumSkillLines) == "function" and type(GetSkillLineInfo) == "function" then
+    for i = 1, (Safe(GetNumSkillLines) or 0) do
+      local name, isHeader, _, skill, _, _, max = Safe(GetSkillLineInfo, i)
+      if name and not isHeader and type(max) == "number" and max > 0 and max <= 375 and me.recipes[name] then
+        me.professions[name] = { skill = skill, max = max, t = Now() }
+      end
+    end
+  end
+  local map = C_Map and C_Map.GetBestMapForUnit and Safe(C_Map.GetBestMapForUnit, "player")
+  if map then
+    me.zone = map
+    me.zones[map] = Now()
+  end
+end
+
+-- Trainer services: what the player could learn, with cost and skill needed.
+function G.CaptureTrainer()
+  if not (GetNumTrainerServices and GetTrainerServiceInfo) then return end
+  local npcID = L.NpcID(Safe(UnitGUID, "npc"))
+  if not npcID then return end
+  local services = {}
+  for i = 1, (Safe(GetNumTrainerServices) or 0) do
+    local name, kind = Safe(GetTrainerServiceInfo, i)
+    if name and kind ~= "header" then
+      local cost = Safe(GetTrainerServiceCost, i)
+      local skillName, skillLevel = Safe(GetTrainerServiceSkillReq, i)
+      local link = GetTrainerServiceItemLink and Safe(GetTrainerServiceItemLink, i)
+      services[name] = { kind = kind, cost = cost, skill = skillName, level = skillLevel, item = ItemIDFromLink(link) }
+    end
+  end
+  if next(services) then
+    me.trainers[npcID] = { name = Safe(UnitName, "npc"), map = me.zone, seen = Now(), services = services }
+    G.Changed("recipes")
+  end
+end
+
+---------------------------------------------------------------------------
+-- Own sales: the system line and the seller invoice in the mail
+---------------------------------------------------------------------------
+
+local soldPattern = L.Pattern(type(ERR_AUCTION_SOLD_S) == "string" and ERR_AUCTION_SOLD_S or "A buyer has been found for your auction of %s.")
+local expiredPattern = L.Pattern(type(AUCTION_EXPIRED_MAIL_SUBJECT) == "string" and AUCTION_EXPIRED_MAIL_SUBJECT or "Auction expired: %s")
+
+local function SaleEntry(itemID, name)
+  local entry = db.sales[itemID]
+  if type(entry) ~= "table" then
+    entry = { c = 0, m = 0 }
+    db.sales[itemID] = entry
+  end
+  entry.name = name or entry.name
+  return entry
+end
+
+-- The item an auction name stands for: own auctions and bags first.
+local function ResolveName(name)
+  if type(name) ~= "string" then return nil end
+  local id = db.salesByName[name]
+  if id then return id end
+  local function look(map)
+    for itemID in pairs(map or {}) do
+      if G.Item(itemID) == name then db.salesByName[name] = itemID; return itemID end
+    end
+  end
+  for _, rec in pairs(db.chars) do
+    local found = look(rec.inventory and rec.inventory.auctions) or look(rec.inventory and rec.inventory.bags)
+    if found then return found end
+  end
+  for itemID, entry in pairs(db.sales) do
+    if entry.name == name then db.salesByName[name] = itemID; return itemID end
+  end
+  return nil
+end
+
+local function OnSystemMessage(text)
+  local name = soldPattern and type(text) == "string" and text:match(soldPattern)
+  if not name then return end
+  local itemID = ResolveName(name)
+  if not itemID then return end
+  local entry = SaleEntry(itemID, name)
+  entry.c = (entry.c or 0) + 1
+  entry.last = Now()
+  G.Changed("sales")
+end
+
+function G.ReadInvoices()
+  local changed = false
+  for i = 1, (Safe(GetInboxNumItems) or 0) do
+    local invoiceType, itemName, buyer, bid, buyout = Safe(GetInboxInvoiceInfo, i)
+    local _, _, sender, subject, money, _, daysLeft = Safe(GetInboxHeaderInfo, i)
+    if invoiceType == "seller" and itemName then
+      local amount = (buyout and buyout > 0) and buyout or bid or money or 0
+      local key = L.MailKey(itemName, buyer, amount, daysLeft)
+      if not db.mailSeen[key] then
+        db.mailSeen[key] = Now()
+        local itemID = ResolveName(itemName)
+        if itemID then
+          local entry = SaleEntry(itemID, itemName)
+          entry.m = (entry.m or 0) + 1
+          entry.last = Now()
+          if amount > 0 then entry.price = amount end
+          M.FlipSold(db.money.flips, itemID, amount)
+          G.LinkSale(itemID, amount)
+          local _, _, _, count = Safe(GetInboxItem, i, 1)
+          M.PostMatch(me.posts, itemID, "sold", Now(), { got = amount, unit = (count and count > 0) and math.floor(amount / count) or nil })
+          changed = true
+        end
+      end
+    elseif expiredPattern and type(subject) == "string" then
+      local name = subject:match(expiredPattern)
+      if name then
+        local _, itemID, _, count = Safe(GetInboxItem, i, 1)
+        itemID = itemID or ResolveName(name)
+        local key = L.MailKey("exp:" .. name, sender, count, daysLeft)
+        if itemID and not db.mailSeen[key] then
+          db.mailSeen[key] = Now()
+          local post = M.PostMatch(me.posts, itemID, "expired", Now(), { back = count })
+          if post and type(post.dep) == "number" and post.dep > 0 then
+            M.Record(G.MoneyStore(), M.Day(Now()), "out", "depositlost", post.dep)
+            G.Changed("money")
+          end
+          changed = true
+        end
+      end
+    end
+  end
+  if changed then G.Changed("sales") end
+end
+
+-- Sell-through over every character's posts.
+function G.PostStats()
+  local all = {}
+  for _, rec in pairs(db.chars) do
+    for _, p in ipairs(rec.posts or {}) do table.insert(all, p) end
+  end
+  return M.PostStats(all)
+end
+
+---------------------------------------------------------------------------
+-- Merchants: capture, badges, the vendor marks API
+---------------------------------------------------------------------------
+
+local function MerchantItemInfo(index)
+  if C_MerchantFrame and C_MerchantFrame.GetItemInfo then
+    local info = Safe(C_MerchantFrame.GetItemInfo, index)
+    if type(info) == "table" then
+      return info.name, info.texture, info.price, info.stackCount, info.numAvailable, info.isPurchasable, info.isUsable, info.hasExtendedCost
+    end
+    return nil
+  end
+  return Safe(GetMerchantItemInfo, index)
+end
+
+local merchantTimer
+function G.CaptureMerchant()
+  merchantTimer = nil
+  local npcID = L.NpcID(Safe(UnitGUID, "npc"))
+  if not npcID then return end
+  local entry = db.merchants[npcID]
+  if type(entry) ~= "table" then
+    entry = { items = {} }
+    db.merchants[npcID] = entry
+  end
+  entry.name = Safe(UnitName, "npc") or entry.name
+  entry.seen = Now()
+  local map = C_Map and C_Map.GetBestMapForUnit and Safe(C_Map.GetBestMapForUnit, "player")
+  if map then
+    entry.map = map
+    local pos = C_Map.GetPlayerMapPosition and Safe(C_Map.GetPlayerMapPosition, map, "player")
+    if pos and pos.GetXY then
+      local x, y = pos:GetXY()
+      if x and y then entry.x, entry.y = math.floor(x * 1000) / 1000, math.floor(y * 1000) / 1000 end
+    end
+  end
+  local items = {}
+  for i = 1, (Safe(GetMerchantNumItems) or 0) do
+    local itemID = Safe(GetMerchantItemID, i)
+    local _, _, price, stack, numAvailable, _, _, extended = MerchantItemInfo(i)
+    if itemID and type(price) == "number" and price > 0 and not extended then
+      stack = (type(stack) == "number" and stack > 0) and stack or 1
+      items[itemID] = {
+        cost = math.floor(price / stack), stack = stack,
+        limited = (type(numAvailable) == "number" and numAvailable >= 0) and numAvailable or nil,
+      }
+    end
+  end
+  if next(items) then entry.items = items end
+  if db.visited[npcID] then db.visited[npcID] = Now() end
+  G.Changed("merchants")
+  G.UpdateMerchantBadges()
+end
+
+local function CaptureMerchantSoon()
+  if merchantTimer then return end
+  merchantTimer = true
+  C_Timer.After(0.3, G.CaptureMerchant)
+end
+
+local function LiveMark(npcID)
+  local merchant = db.merchants[npcID]
+  if type(merchant) ~= "table" then return nil end
+  local items = L.MerchantItems(merchant, P.Price, function(id) return G.Item(id) end)
+  return L.VendorMark(items, G.Rules())
+end
+
+-- Public: TenMinuteGoblin.VendorMark(npcID) -> nil | { gain, items, why }
+function G.VendorMark(npcID)
+  npcID = tonumber(npcID)
+  if not npcID or not db then return nil end
+  local data = P.Data()
+  local source = P.Source()
+  local vendors = data and data.vendors
+  local given = vendors and (vendors[npcID] or vendors[tostring(npcID)])
+  given = type(given) == "table" and given or nil
+  local rules = G.Rules()
+  local function FromData()
+    if not given or not L.InMode(given.tier, G.Mode()) then return nil end
+    if type(given.gain) ~= "number" or given.gain < rules.merchantMinGain then return nil end
+    local n = type(given.items) == "table" and #given.items or 0
+    local why = given.why
+    if not why and n > 0 then
+      why = G.Item(given.items[1]) or "Items"
+      if n > 1 then why = why .. " +" .. (n - 1) end
+    end
+    return { gain = given.gain, items = n, why = why or "Resell" }
+  end
+  if source == "data" then
+    return FromData() or LiveMark(npcID)
+  end
+  local live = LiveMark(npcID)
+  if live then return { gain = live.gain, items = live.items, why = live.why } end
+  return FromData()
+end
+
+function G.OnMarksChanged(fn)
+  if type(fn) == "function" then table.insert(marksListeners, fn) end
+end
+
+function G.ZoneName(map)
+  local info = map and C_Map and C_Map.GetMapInfo and Safe(C_Map.GetMapInfo, map)
+  return info and info.name or ""
+end
+
+-- The Visit list: saved merchants worth a trip, those visited today last.
+function G.VisitList()
+  local list = {}
+  for npcID, merchant in pairs(db.merchants) do
+    local mark = G.VendorMark(npcID)
+    if mark then
+      local visited = db.visited[npcID]
+      table.insert(list, {
+        npcID = npcID, name = merchant.name or ("#" .. npcID), zone = G.ZoneName(merchant.map),
+        gain = mark.gain, items = mark.items, why = mark.why, map = merchant.map, x = merchant.x, y = merchant.y,
+        done = visited ~= nil and visited > Now() - L.DAY,
+      })
+    end
+  end
+  table.sort(list, function(a, b)
+    if (a.done or false) ~= (b.done or false) then return not a.done end
+    return a.gain > b.gain
+  end)
+  return list
+end
+
+function G.MarkVisited(npcID, done)
+  db.visited[npcID] = done and Now() or nil
+  G.Changed("merchants")
+end
+
+-- Badges: a coin and the gain on merchant item buttons worth buying.
+local badges = {}
+local function Badge(button)
+  local badge = badges[button]
+  if badge then return badge end
+  badge = {}
+  badge.icon = button:CreateTexture(nil, "OVERLAY", nil, 7)
+  badge.icon:SetSize(16, 16)
+  badge.icon:SetPoint("TOPRIGHT", 2, 2)
+  badge.icon:SetTexture("Interface\\MoneyFrame\\UI-GoldIcon")
+  badge.text = button:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+  badge.text:SetPoint("BOTTOMRIGHT", 0, 1)
+  badge.text:SetTextColor(0.45, 0.9, 0.5)
+  badges[button] = badge
+  return badge
+end
+
+function G.UpdateMerchantBadges()
+  if not (MerchantFrame and MerchantFrame:IsShown()) then return end
+  local perPage = MERCHANT_ITEMS_PER_PAGE or 10
+  local page = (MerchantFrame.page or 1) - 1
+  local rules = G.Rules()
+  for i = 1, perPage do
+    local button = _G["MerchantItem" .. i .. "ItemButton"]
+    if button then
+      local index = page * perPage + i
+      local itemID = MerchantFrame.selectedTab ~= 2 and Safe(GetMerchantItemID, index)
+      local shown = false
+      if itemID then
+        local _, _, price, stack, numAvailable, _, _, extended = MerchantItemInfo(index)
+        if type(price) == "number" and price > 0 and not extended then
+          stack = (type(stack) == "number" and stack > 0) and stack or 1
+          local p = P.Price(itemID)
+          local flip = p and L.MerchantFlip({
+            cost = price / stack, usual = p.ah, sells = p.sells, sellPrice = p.sellPrice,
+            stock = (type(numAvailable) == "number" and numAvailable >= 0) and numAvailable or nil,
+          }, rules)
+          if flip then
+            local badge = Badge(button)
+            badge.text:SetText(L.Gain(flip.gain))
+            badge.icon:Show(); badge.text:Show()
+            shown = true
+          end
+        end
+      end
+      if not shown and badges[button] then
+        badges[button].icon:Hide(); badges[button].text:Hide()
+      end
+    end
+  end
+end
+
+---------------------------------------------------------------------------
+-- Recipes: the Ledger capture (modern C_TradeSkillUI, classic fallback)
+---------------------------------------------------------------------------
+
+local function Profession()
+  if C_TradeSkillUI and C_TradeSkillUI.GetBaseProfessionInfo then
+    local info = Safe(C_TradeSkillUI.GetBaseProfessionInfo)
+    if type(info) == "table" and type(info.professionName) == "string" and info.professionName ~= "" then
+      return info.professionName, info.skillLevel, info.maxSkillLevel
+    end
+  end
+  if GetTradeSkillLine then
+    local name, skill, max = Safe(GetTradeSkillLine)
+    if type(name) == "string" and name ~= "UNKNOWN" and name ~= "" then return name, skill, max end
+  end
+  return nil
+end
+
+local function OthersSkill()
+  local T = C_TradeSkillUI
+  if not T then return false end
+  if T.IsTradeSkillLinked and Safe(T.IsTradeSkillLinked) then return true end
+  if T.IsTradeSkillGuild and Safe(T.IsTradeSkillGuild) then return true end
+  if T.IsNPCCrafting and Safe(T.IsNPCCrafting) then return true end
+  return false
+end
+
+local function CaptureModern(book)
+  local T = C_TradeSkillUI
+  if not (T and T.GetAllRecipeIDs and T.GetRecipeSchematic) then return false end
+  local ids = Safe(T.GetAllRecipeIDs)
+  if type(ids) ~= "table" then return false end
+  local basic = Enum and Enum.CraftingReagentType and Enum.CraftingReagentType.Basic
+  local any = false
+  for _, recipeID in ipairs(ids) do
+    local info = T.GetRecipeInfo and Safe(T.GetRecipeInfo, recipeID)
+    if type(info) == "table" and info.learned then
+      local schematic = Safe(T.GetRecipeSchematic, recipeID, false)
+      if type(schematic) == "table" and schematic.outputItemID then
+        local reagents = {}
+        for _, slot in ipairs(schematic.reagentSlotSchematics or {}) do
+          if (basic == nil or slot.reagentType == basic) and type(slot.reagents) == "table" and slot.reagents[1] and slot.reagents[1].itemID then
+            table.insert(reagents, { id = slot.reagents[1].itemID, q = slot.quantityRequired or 1 })
+          end
+        end
+        book[tostring(recipeID)] = {
+          name = info.name or schematic.name, out = schematic.outputItemID, icon = info.icon or schematic.icon,
+          n = schematic.quantityMin or 1, r = reagents, t = Now(),
+        }
+        any = true
+      end
+    end
+  end
+  return any
+end
+
+local function CaptureClassic(book)
+  if not (GetNumTradeSkills and GetTradeSkillInfo and GetTradeSkillItemLink) then return false end
+  local any = false
+  for i = 1, (Safe(GetNumTradeSkills) or 0) do
+    local name, kind = Safe(GetTradeSkillInfo, i)
+    if name and kind ~= "header" and kind ~= "subheader" then
+      local out = ItemIDFromLink(Safe(GetTradeSkillItemLink, i))
+      if out then
+        local reagents = {}
+        for j = 1, (Safe(GetTradeSkillNumReagents, i) or 0) do
+          local _, _, count = Safe(GetTradeSkillReagentInfo, i, j)
+          local id = ItemIDFromLink(Safe(GetTradeSkillReagentItemLink, i, j))
+          if id then table.insert(reagents, { id = id, q = count or 1 }) end
+        end
+        book["n:" .. name] = { name = name, out = out, n = Safe(GetTradeSkillNumMade, i) or 1, r = reagents, t = Now(),
+          icon = Safe(GetTradeSkillIcon, i) }
+        any = true
+      end
+    end
+  end
+  return any
+end
+
+local recipeTimer
+function G.CaptureRecipes()
+  recipeTimer = nil
+  if OthersSkill() then return end
+  local profession, skill, max = Profession()
+  if not profession then return end
+  local book = {}
+  if not CaptureModern(book) and not CaptureClassic(book) then return end
+  if next(book) then
+    me.recipes[profession] = book
+    me.professions[profession] = { skill = skill, max = max, t = Now() }
+    G.Changed("recipes")
+  end
+end
+
+local function CaptureRecipesSoon()
+  if recipeTimer then return end
+  recipeTimer = true
+  C_Timer.After(0.5, G.CaptureRecipes)
+end
+
+-- Ledger rows over every character's recipes: { profession, who, name,
+-- icon, out, n, cost, sells, profit, signal, incomplete, sellsLevel, recipe }.
+function G.LedgerRows(profession)
+  local rows = {}
+  local rules = G.Rules()
+  for key, rec in pairs(db.chars) do
+    for prof, book in pairs(rec.recipes or {}) do
+      if profession == nil or profession == prof then
+        for recipeKey, recipe in pairs(book) do
+          local result = L.RecipeProfit(recipe, P.Price, rules)
+          result.key, result.profession, result.who = recipeKey, prof, (key ~= myKey) and (rec.name or key) or nil
+          result.name, result.icon, result.out, result.n, result.recipe = recipe.name, recipe.icon, recipe.out, recipe.n, recipe
+          table.insert(rows, result)
+        end
+      end
+    end
+  end
+  return L.RankRecipes(rows)
+end
+
+function G.Professions()
+  local set, list = {}, {}
+  for _, rec in pairs(db.chars) do
+    for prof in pairs(rec.recipes or {}) do set[prof] = true end
+  end
+  for prof in pairs(set) do table.insert(list, prof) end
+  table.sort(list)
+  return list
+end
+
+-- Cook, smelt or craft a raw item instead of selling it? The best known
+-- recipe using it, when the product's net beats the raw price.
+-- Returns word ("Cook" | "Smelt" | "Craft"), product itemID, net per raw unit.
+local CRAFT_WORDS = { Cooking = "Cook", Mining = "Smelt", Smelting = "Smelt" }
+function G.CraftWord(itemID, rawPrice)
+  local best, bestNet, bestWord
+  for _, rec in pairs(db.chars) do
+    for prof, book in pairs(rec.recipes or {}) do
+      for _, recipe in pairs(book) do
+        for _, reagent in ipairs(recipe.r or {}) do
+          if reagent.id == itemID and #recipe.r == 1 then
+            local result = L.RecipeProfit(recipe, P.Price, G.Rules())
+            if result.sells and result.profit and result.profit > 0 then
+              local perUnit = (result.sells * L.AH_CUT) / math.max(1, reagent.q)
+              if (bestNet == nil or perUnit > bestNet) and perUnit > (rawPrice or 0) * L.AH_CUT then
+                best, bestNet, bestWord = recipe.out, perUnit, CRAFT_WORDS[prof] or "Craft"
+              end
+            end
+          end
+        end
+      end
+    end
+  end
+  return bestWord, best, bestNet
+end
+
+---------------------------------------------------------------------------
+-- Sell / Hold / Vendor: what the bags hold, judged
+---------------------------------------------------------------------------
+
+-- rows: { id, key, name, icon, count, now, usual, word, sells, note, value, held, craft }
+function G.BagRows()
+  local rows = {}
+  local rules = G.Rules()
+  for itemID, count in pairs(me.inventory.bags) do
+    local name, _, quality, icon, sellPrice, bindType = G.Item(itemID)
+    if name and (quality or 0) >= 1 then
+      local bound = bindType == 1 or bindType == 4
+      local key = tostring(itemID)
+      for gkey in pairs(me.inventory.greens) do
+        if P.KeyItem(gkey) == itemID and P.Stats(gkey) then key = gkey break end
+      end
+      local usual, now = P.Usual(key), P.Now(key)
+      local level = P.Sells(key)
+      local word = L.SellWord(now, usual, sellPrice, level, bound, rules)
+      local held = L.HeldFor(db.calls, itemID)
+      if held then word = "Hold" end
+      local craft = (not bound) and G.CraftWord(itemID, now or usual) or nil
+      if word then
+        local unit = word == "Vendor" and (sellPrice or 0) or (now or usual or 0)
+        table.insert(rows, {
+          id = itemID, key = key, name = name, icon = icon, count = count, now = now, usual = usual,
+          word = word, sells = level, note = L.ItemNote(P.DataItem(itemID)), value = unit * count,
+          held = held ~= nil, craft = craft, suffix = P.KeySuffix(key),
+        })
+      end
+    end
+  end
+  table.sort(rows, function(a, b) return a.value > b.value end)
+  return rows
+end
+
+---------------------------------------------------------------------------
+-- Calls: the analyser's orders, their outcomes (the one state store)
+---------------------------------------------------------------------------
+
+function G.Calls()
+  local data = P.Data()
+  local calls = L.Calls(data and data.advice, Now(), db.calls, session.start, G.Mode())
+  return L.SplitCalls(calls, myKey)
+end
+
+local active -- the buy call whose search was opened last: { call, id, count, money, at }
+
+-- The one row action. Opens the AH search, shows where to go, or opens a page.
+function G.DoCall(call)
+  local act = call.act or L.ADVICE_ACTS[call.key] or "buy"
+  if act == "buy" or act == "post" or act == "hold" or act == "vendor" or (act == "learn" and (call.where == nil or call.where == "AH")) then
+    local name = call.name or (call.id and G.ItemName(call.id))
+    if act == "buy" and call.id then
+      active = { call = call, id = call.id, count = me.inventory.bags[call.id] or 0, money = GetMoney(), at = Now() }
+    end
+    if not G.Search(name) and not AHOpen() then return "ah" end
+    return "search"
+  elseif act == "craft" then
+    if G.UI then G.UI.Open("ledger") end
+    return "ledger"
+  elseif act == "visit" or act == "learn" or act == "farm" then
+    local where = call.where or call.why or ""
+    Print((call.name or (call.id and G.ItemName(call.id)) or L.ACT_WORDS[act] or "") .. (where ~= "" and (" \194\183 " .. where) or ""))
+    return "where"
+  end
+  return nil
+end
+
+function G.SetCallState(callId, state, extra)
+  if type(callId) ~= "string" then return end
+  local o = L.SetCallState(db.calls, callId, state, Now(), extra)
+  if o and state == "done" and o.from and type(db.calls[o.from]) == "table" then
+    db.calls[o.from].sold = Now()
+  end
+  G.Changed("calls")
+end
+
+-- Buy call done: units arrived in the bags while the AH is open after its search.
+function G.CheckBuyCalls()
+  if not (active and AHOpen()) or (Now() - active.at) > 600 then return end
+  local count = me.inventory.bags[active.id] or 0
+  if count > active.count then
+    local paid = math.max(0, active.money - GetMoney())
+    local qty = count - active.count
+    local o = type(db.calls[active.call.call]) == "table" and db.calls[active.call.call] or {}
+    G.SetCallState(active.call.call, "done", { id = active.id, paid = (o.paid or 0) + paid, qty = (o.qty or 0) + qty })
+    M.FlipBought(db.money.flips, active.id, paid)
+    active.count, active.money = count, GetMoney()
+  end
+end
+
+-- Post call done: the item sits in the owned auctions.
+function G.CheckPostCalls()
+  local mine = G.Calls()
+  for _, call in ipairs(mine) do
+    if call.key == "sell" and call.done == nil and call.id and me.inventory.auctions[call.id] then
+      G.SetCallState(call.call, "done", { id = call.id, qty = me.inventory.auctions[call.id].n })
+    end
+  end
+end
+
+-- A sale by mail: the done sell call for the item, else the held buy, gets the money.
+function G.LinkSale(itemID, amount)
+  local data = P.Data()
+  for _, call in ipairs(L.Calls(data and data.advice, nil, db.calls)) do
+    if call.key == "sell" and call.id == itemID and call.state == "done" then
+      local o = db.calls[call.call]
+      o.got = (o.got or 0) + amount
+      if o.from and type(db.calls[o.from]) == "table" then db.calls[o.from].sold = Now() end
+      G.Changed("calls")
+      return
+    end
+  end
+  local _, held = L.HeldFor(db.calls, itemID)
+  if held then
+    held.got = (held.got or 0) + amount
+    held.soldQty = (held.soldQty or 0) + 1
+    if held.soldQty >= (held.qty or 1) then held.sold = Now() end
+    G.Changed("calls")
+  end
+end
+
+---------------------------------------------------------------------------
+-- Money: every change attributed to its context (per character)
+---------------------------------------------------------------------------
+
+local ctx = { ah = false, merchant = false, mail = false, trainer = false }
+local pendingMoney
+
+function G.MoneyStore(key)
+  return db.money.chars[key or myKey]
+end
+
+-- One summed store over every character, for the Money page's "All".
+function G.MoneyAll()
+  local all = M.Fresh({})
+  for _, store in pairs(db.money.chars) do
+    for day, bucket in pairs(store.days or {}) do
+      for k, v in pairs(bucket) do M.Record(all, day, k:sub(1, k:find(":") - 1), k:sub(k:find(":") + 1), v) end
+    end
+    for week, bucket in pairs(store.weeks or {}) do
+      all.weeks[week] = all.weeks[week] or {}
+      for k, v in pairs(bucket) do all.weeks[week][k] = (all.weeks[week][k] or 0) + v end
+    end
+  end
+  return all
+end
+
+local function Context()
+  return {
+    ah = ctx.ah, merchant = ctx.merchant, mail = ctx.mail, trainer = ctx.trainer,
+    loot = ctx.loot, quest = (ctx.quest and (GetTime() - ctx.quest) < 3) or nil,
+    repair = ctx.repair, taxi = ctx.taxi, postage = ctx.postage, mailAuction = ctx.mailAuction,
+    ahEvent = (ctx.ahEvent and (GetTime() - (ctx.ahEventAt or 0)) < 2) and ctx.ahEvent or nil,
+  }
+end
+
+local function SettleMoney()
+  local pending = pendingMoney
+  pendingMoney = nil
+  if not pending then return end
+  local dir, cat = M.Classify(pending.delta, Context())
+  if dir then
+    M.Record(G.MoneyStore(), M.Day(Now()), dir, cat, math.abs(pending.delta))
+    if cat == "ahbuy" and active then G.CheckBuyCalls() end
+    G.Changed("money")
+  end
+  ctx.loot, ctx.repair, ctx.taxi, ctx.postage, ctx.mailAuction = nil, nil, nil, nil, nil
+end
+
+local function OnMoney()
+  local money = GetMoney()
+  local delta = money - session.money
+  session.money = money
+  me.gold = money
+  if delta == 0 then return end
+  if pendingMoney then
+    pendingMoney.delta = pendingMoney.delta + delta
+    return
+  end
+  pendingMoney = { delta = delta }
+  C_Timer.After(0.4, SettleMoney) -- the loot line and AH events land right after
+end
+
+local function HookMoneySources()
+  if type(RepairAllItems) == "function" then
+    hooksecurefunc("RepairAllItems", function()
+      local cost = Safe(GetRepairAllCost)
+      ctx.repair = (type(cost) == "number" and cost > 0) and cost or true
+    end)
+  end
+  if type(TakeTaxiNode) == "function" then hooksecurefunc("TakeTaxiNode", function() ctx.taxi = true end) end
+  if type(SendMail) == "function" then hooksecurefunc("SendMail", function() ctx.postage = true end) end
+  local function MailMoney(index)
+    ctx.mailAuction = Safe(GetInboxInvoiceInfo, index) == "seller"
+  end
+  if type(TakeInboxMoney) == "function" then hooksecurefunc("TakeInboxMoney", MailMoney) end
+  if type(AutoLootMailItem) == "function" then hooksecurefunc("AutoLootMailItem", MailMoney) end
+end
+
+local function Word(format, fallback)
+  return type(format) == "string" and (format:gsub("%%d%s*", "")) or fallback
+end
+local moneyWords = { gold = Word(GOLD_AMOUNT, "Gold"), silver = Word(SILVER_AMOUNT, "Silver"), copper = Word(COPPER_AMOUNT, "Copper") }
+
+-- Gold per hour this session.
+function G.SessionRate()
+  local store = G.MoneyStore()
+  local today = M.Day(Now())
+  local sum = M.Sum(store, today, today)
+  local seconds = GetTime() - session.loginTime
+  return M.PerHour(L.SessionGain(session.startMoney, GetMoney()) or 0, seconds), sum
+end
+
+---------------------------------------------------------------------------
+-- Tooltip: usual, today, the word (the one tooltip helper)
+---------------------------------------------------------------------------
+
+local COLORS = { Post = "|cff73e673", Hold = "|cfff0c060", Vendor = "|cffc7c7cf", Cook = "|cff9ad7ff", Smelt = "|cff9ad7ff", Craft = "|cff9ad7ff" }
+
+local function TooltipLine(tooltip, link)
+  if not (db and db.settings.tooltip) then return end
+  local itemID = ItemIDFromLink(link)
+  if not itemID then return end
+  local keys = KeysFromLink(link) or { tostring(itemID) }
+  local key = keys[1]
+  if P.Stats(key) == nil and keys[2] then key = keys[2] end
+  local usual, now = P.Usual(key), P.Now(key)
+  local _, _, _, _, sellPrice, bindType = G.Item(itemID)
+  local level = P.Sells(key)
+  local bound = bindType == 1 or bindType == 4
+  local word = L.SellWord(now, usual, sellPrice, level, bound, G.Rules())
+  local heldCall = L.HeldFor(db.calls, itemID)
+  if not usual and not word then return end
+  local parts = {}
+  if usual then table.insert(parts, "Usual " .. L.MoneyColor(usual)) end
+  if now then table.insert(parts, "Today " .. L.MoneyColor(now)) end
+  if heldCall then
+    table.insert(parts, "|cff9ad7ffFlip \194\183 hold|r")
+  elseif word then
+    table.insert(parts, (COLORS[word] or "") .. word .. "|r")
+    local craft = (not bound) and G.CraftWord(itemID, now or usual) or nil
+    if craft then table.insert(parts, COLORS[craft] .. craft .. "|r") end
+  end
+  if level then table.insert(parts, "Sells " .. L.SellsWord(level)) end
+  tooltip:AddLine("|cffffd200Goblin|r  " .. table.concat(parts, "  \194\183  "))
+  local note = L.ItemNote(P.DataItem(itemID))
+  if note then tooltip:AddLine("|cff808080" .. note .. "|r") end
+end
+
+local function HookTooltips()
+  if TooltipDataProcessor and TooltipDataProcessor.AddTooltipPostCall and Enum and Enum.TooltipDataType then
+    TooltipDataProcessor.AddTooltipPostCall(Enum.TooltipDataType.Item, function(tooltip, data)
+      if tooltip ~= GameTooltip and tooltip ~= ItemRefTooltip then return end
+      if tooltip.IsForbidden and tooltip:IsForbidden() then return end
+      local link
+      if TooltipUtil and TooltipUtil.GetDisplayedItem then
+        local _, l = Safe(TooltipUtil.GetDisplayedItem, tooltip)
+        link = l
+      end
+      if not link and tooltip.GetItem then
+        local _, l = Safe(tooltip.GetItem, tooltip)
+        link = l
+      end
+      if not link and type(data) == "table" and data.hyperlink then link = data.hyperlink end
+      if link then Safe(TooltipLine, tooltip, link) end
+    end)
+  elseif GameTooltip and GameTooltip.HookScript then
+    GameTooltip:HookScript("OnTooltipSetItem", function(tooltip)
+      local _, link = tooltip:GetItem()
+      if link then Safe(TooltipLine, tooltip, link) end
+    end)
+  end
+end
+
+---------------------------------------------------------------------------
+-- The button on the auction house
+---------------------------------------------------------------------------
+
+local ahButton
+local function AHButton()
+  if ahButton or not (AuctionHouseFrame and G.Skin) then return end
+  ahButton = G.Skin.NewButton(AuctionHouseFrame, "Goblin", nil, nil, 76, function() G.Toggle() end, 12, 22)
+  ahButton:SetPoint("TOPRIGHT", AuctionHouseFrame, "TOPRIGHT", -30, -1)
+  ahButton:SetFrameLevel((AuctionHouseFrame:GetFrameLevel() or 0) + 10)
+end
+
+---------------------------------------------------------------------------
+-- Events
+---------------------------------------------------------------------------
+
+local events = CreateFrame("Frame")
+local handlers = {}
+
+function handlers.ADDON_LOADED(name)
+  if name ~= ADDON then return end
+  InitDB()
+  events:UnregisterEvent("ADDON_LOADED")
+end
+
+function handlers.PLAYER_LOGIN()
+  if not db then InitDB() end
+  session.start = Now()
+  session.loginTime = GetTime()
+  session.money = GetMoney()
+  session.startMoney = session.money
+  HookAuctionator()
+  HookMoneySources()
+  HookTooltips()
+  G.SnapshotBags()
+  G.SnapshotCharacter()
+  if G.UI and G.UI.Briefing and db.settings.briefing then
+    C_Timer.After(4, G.UI.Briefing)
+  end
+end
+
+function handlers.PLAYER_LOGOUT()
+  if not me then return end
+  local bags, greens = {}, {}
+  ReadBags(0, NUM_BAG_SLOTS or 4, bags, greens)
+  me.inventory.bags, me.inventory.greens = bags, greens
+  me.inventory.updated.bags = Now()
+  me.gold = GetMoney()
+end
+
+function handlers.BAG_UPDATE_DELAYED() SnapshotBagsSoon() end
+function handlers.BANKFRAME_OPENED() C_Timer.After(0.5, G.SnapshotBank) end
+function handlers.PLAYERBANKSLOTS_CHANGED() if BankFrame and BankFrame:IsShown() then C_Timer.After(1, G.SnapshotBank) end end
+function handlers.PLAYER_LEVEL_UP() C_Timer.After(1, G.SnapshotCharacter) end
+function handlers.SKILL_LINES_CHANGED() C_Timer.After(1, G.SnapshotCharacter) end
+function handlers.ZONE_CHANGED_NEW_AREA() C_Timer.After(1, G.SnapshotCharacter) end
+
+function handlers.MAIL_SHOW() ctx.mail = true end
+function handlers.MAIL_CLOSED() ctx.mail = false end
+function handlers.MAIL_INBOX_UPDATE()
+  G.SnapshotMailItems()
+  G.ReadInvoices()
+end
+
+function handlers.MERCHANT_SHOW()
+  ctx.merchant = true
+  CaptureMerchantSoon()
+end
+function handlers.MERCHANT_UPDATE() CaptureMerchantSoon() end
+function handlers.MERCHANT_CLOSED() ctx.merchant = false end
+
+function handlers.TRAINER_SHOW()
+  ctx.trainer = true
+  C_Timer.After(0.5, G.CaptureTrainer)
+end
+function handlers.TRAINER_UPDATE() C_Timer.After(0.5, G.CaptureTrainer) end
+function handlers.TRAINER_CLOSED() ctx.trainer = false end
+
+function handlers.AUCTION_HOUSE_SHOW()
+  ctx.ah = true
+  AHButton()
+  P.Invalidate()
+  if C_AuctionHouse and C_AuctionHouse.QueryOwnedAuctions then
+    C_Timer.After(1.5, function()
+      if AHOpen() then Safe(C_AuctionHouse.QueryOwnedAuctions, {}) end
+    end)
+  end
+  G.Changed("prices")
+end
+function handlers.AUCTION_HOUSE_CLOSED()
+  ctx.ah = false
+  active = nil
+  ownedSeen = nil
+  G.Changed("prices")
+end
+function handlers.OWNED_AUCTIONS_UPDATED() G.SnapshotAuctions() end
+function handlers.AUCTION_HOUSE_AUCTION_CREATED() ctx.ahEvent, ctx.ahEventAt = "post", GetTime() end
+function handlers.COMMODITY_PURCHASE_SUCCEEDED() ctx.ahEvent, ctx.ahEventAt = "buy", GetTime() end
+function handlers.AUCTION_HOUSE_PURCHASE_COMPLETED() ctx.ahEvent, ctx.ahEventAt = "buy", GetTime() end
+
+function handlers.TRADE_SKILL_SHOW() CaptureRecipesSoon() end
+function handlers.TRADE_SKILL_LIST_UPDATE() CaptureRecipesSoon() end
+
+function handlers.PLAYER_MONEY() OnMoney() end
+function handlers.CHAT_MSG_MONEY(text)
+  local copper = M.ParseMoney(text, moneyWords)
+  if copper then
+    ctx.loot = copper
+    C_Timer.After(1, function() if not pendingMoney then ctx.loot = nil end end)
+  end
+end
+function handlers.QUEST_TURNED_IN() ctx.quest = GetTime() end
+function handlers.CHAT_MSG_SYSTEM(text) OnSystemMessage(text) end
+function handlers.GET_ITEM_INFO_RECEIVED() G.Changed("items") end
+
+events:SetScript("OnEvent", function(_, event, ...)
+  local handler = handlers[event]
+  if handler then
+    local ok, err = pcall(handler, ...)
+    if not ok and db and db.settings.debug then Print(event .. ": " .. tostring(err)) end
+  end
+end)
+for event in pairs(handlers) do
+  pcall(events.RegisterEvent, events, event)
+end
+
+if type(MerchantFrame_UpdateMerchantInfo) == "function" then
+  hooksecurefunc("MerchantFrame_UpdateMerchantInfo", function() Safe(G.UpdateMerchantBadges) end)
+end
+
+---------------------------------------------------------------------------
+-- Public API and /goblin
+---------------------------------------------------------------------------
+
+function G.Open(page) if G.UI then G.UI.Open(page) end end
+function G.Toggle(page) if G.UI then G.UI.Toggle(page) end end
+
+SLASH_TENMINUTEGOBLIN1 = "/goblin"
+SLASH_TENMINUTEGOBLIN2 = "/tmg"
+SlashCmdList.TENMINUTEGOBLIN = function(text)
+  text = (text or ""):lower():gsub("^%s+", ""):gsub("%s+$", "")
+  if not db then return end
+  if text == "debug" then
+    db.settings.debug = not db.settings.debug
+    Print("debug " .. (db.settings.debug and "on" or "off"))
+  elseif text == "mode" then
+    Print("mode " .. L.MODES[G.Mode()])
+  elseif text == "scan" then
+    G.StartScan()
+  elseif text ~= "" and ({ today = 1, deals = 1, vendor = 1, ledger = 1, money = 1 })[text] then
+    G.Open(text)
+  else
+    G.Toggle()
+  end
+end

@@ -1,0 +1,69 @@
+# Design: how the goblin thinks
+
+Policy for the whole gold system: `C:\games\WowHelper\work\goblin\RULES.md`. This file
+holds the addon's reasoning and the calibration behind its fallback rules.
+
+## What Auctionator knows (and does not)
+
+Per item and day it keeps only the lowest and highest *minimum* buyout seen and the
+largest listed quantity. No sales. So every "sells" word from Auctionator alone is a
+proxy and is labelled "likely"; "known" comes from the analyser's sold counts, TSM's sale
+rate or the player's own sales (chat line + seller invoice, deduped).
+
+## The deal filter, calibrated on the real database (RP Horde, 2026-11-23)
+
+16 219 keys, 11 scanned days. A naive "today under 65% of usual" gave 945 hits.
+
+| Filter | Deals | with sell evidence |
+|---|---|---|
+| days ≥ 5, median qty ≥ 2, lot gain ≥ 20s | 374 | 283 |
+| + spread (p75−p25)/median ≤ 0.5 | 65 | 53 |
+| + median qty ≥ 3, lot gain ≥ 50s | **51** | **39** |
+
+The spread cap is the one that removes the noise: rare items with two or three listings
+whose daily minimum swings 2–3× have no "usual". The rest is small print: never a lone
+listing, seen on five days, today's or yesterday's scan, and a gain over a lot of up to
+20 units (5s per unit, 50s per lot), because on this realm 20s for 20 seconds is a good
+call. These are the *fallback* rules; the analyser's `rules` table overrides them.
+
+Ranking: lot gain × sell weight (fast 1, slow 0.5, unknown 0.2). Unproven deals are hidden
+until the Unproven toggle.
+
+## Sells (Auctionator proxies)
+
+Coverage = days seen / days the AH was really scanned (≥ 500 items that day), so a gap in
+scanning is not read as a gap in sales. Turnover = a day whose listed quantity fell by a
+fifth while the minimum held (expiry does the same, hence "likely").
+Fast: coverage ≥ 60% and (turnover ≥ 2 and qty ≥ 5, or qty ≥ 50). Slow: ≥ 3 days with
+turnover. Mithril Bar (12 of 11–12 scan days, 400+ listed) reads Fast; the same history
+over 21 scanned days would read Slow.
+
+## Sell word
+
+Vendor when the vendor pays at least the AH net. Post when today ≥ 90% of usual, or when
+nothing is listed. Hold under 75%. Between: Post only for fast sellers. Soulbound: Vendor.
+Items bought for a flip show "Flip · hold" until the sell call arrives. Cook / Smelt when
+a one-reagent recipe of any character turns the raw item into more net than selling raw.
+
+## Ledger
+
+Cost = reagents at vendor cost when a vendor sells them (Auctionator's cache; a vendor
+price over 5× the AH is not the real cost), else AH usual. Profit = product usual × made
+× 0.95 − cost. Make needs 10s and 15% margin and sell evidence; Wait otherwise; Skip at a
+loss or without a product price.
+
+## Money
+
+Each PLAYER_MONEY delta is held 0.4 s, then attributed by context: loot line, quest turn-in,
+mail (auction invoice or other), merchant (repair hook first), taxi hook, trainer, SendMail
+hook, AH (post event → deposit, else buy). Daily buckets per character for 90 days, then
+weekly. Nothing here is exact to the copper when two things happen in the same 0.4 s; the
+page says what it knows.
+
+## Left out, on purpose
+
+- No automated buying, posting or cancelling (protected; the player clicks).
+- No scrolling lists: fixed pages of nine big rows, so gamepad smart navigation works.
+- No watch list: Hold rows and held flips are the reminders.
+- Bumper/d-pad mode change: the segments are plain buttons the pad can focus.
+- TSM is read if present but never required; its sale-rate scale is unverified.

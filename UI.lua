@@ -1,0 +1,720 @@
+-- The window: one Legacy frame, side tabs (Today, Deals, Vendor, Ledger,
+-- Money), one row widget for every list, fixed pages (no scrolling, so the
+-- gamepad's smart navigation walks the rows), and the login briefing.
+local G = TenMinuteGoblin
+local L, P, M, S = G.Logic, G.Prices, G.MoneyLog, G.Skin
+local UI = {}
+G.UI = UI
+
+local W, H = 700, 470          -- a page's area
+local HEADER = 34
+local ROW_H, ROWS = 38, 9
+local ICONS = "Interface\\Icons\\"
+local PAGES = {
+  { key = "today", name = "Today", icon = ICONS .. "INV_Misc_Coin_01" },
+  { key = "deals", name = "Deals", icon = ICONS .. "INV_Misc_Bag_10_Blue" },
+  { key = "vendor", name = "Vendor", icon = ICONS .. "INV_Misc_Coin_17" },
+  { key = "ledger", name = "Ledger", icon = ICONS .. "Trade_BlackSmithing" },
+  { key = "money", name = "Money", icon = ICONS .. "INV_Misc_Coin_02" },
+}
+
+local window, content, tabs, pages, current
+local function Now() return time() end
+
+---------------------------------------------------------------------------
+-- The one row widget
+---------------------------------------------------------------------------
+-- A row shows: icon, name (+ grey sub text), a middle word, two right-hand
+-- numbers, and either a primary click or three small call buttons
+-- (Done / Later / Pass). row:Set(model) with model = { icon, name, sub,
+-- word, wordColor, a, b, aLabel, bLabel, onClick, call, done, section }.
+
+local SMALL = { done = "Interface\\RaidFrame\\ReadyCheck-Ready", later = "Interface\\Buttons\\UI-SpellbookIcon-NextPage-Up", pass = "Interface\\RaidFrame\\ReadyCheck-NotReady" }
+
+local function SmallButton(row, kind, tip)
+  local b = CreateFrame("Button", nil, row)
+  b:SetSize(22, 22)
+  local icon = b:CreateTexture(nil, "ARTWORK")
+  icon:SetAllPoints()
+  icon:SetTexture(SMALL[kind])
+  icon:SetAlpha(0.75)
+  b.icon = icon
+  local hover = b:CreateTexture(nil, "HIGHLIGHT")
+  hover:SetAllPoints()
+  hover:SetColorTexture(1, 0.7, 0.2, 0.2)
+  S.Tooltip(b, tip)
+  b:SetScript("OnEnter", S.ShowTooltip)
+  b:SetScript("OnLeave", S.HideTooltip)
+  return b
+end
+
+local function NewRow(parent, index)
+  local row = CreateFrame("Button", nil, parent, "BackdropTemplate")
+  row:SetSize(W - 20, ROW_H - 2)
+  row:SetPoint("TOPLEFT", 10, -(HEADER + 6 + (index - 1) * ROW_H))
+  local fill = S.Surface(row, "BACKGROUND", -2, 0.9)
+  fill:SetAllPoints()
+  fill:SetAlpha(0.55)
+  local line = row:CreateTexture(nil, "BORDER")
+  line:SetPoint("BOTTOMLEFT", 6, 0); line:SetPoint("BOTTOMRIGHT", -6, 0)
+  line:SetHeight(1)
+  line:SetColorTexture(0.68, 0.5, 0.26, 0.2)
+  local hover = row:CreateTexture(nil, "HIGHLIGHT")
+  hover:SetAllPoints()
+  hover:SetColorTexture(1, 0.7, 0.2, 0.1)
+  row.icon = row:CreateTexture(nil, "ARTWORK")
+  row.icon:SetSize(26, 26)
+  row.icon:SetPoint("LEFT", 8, 0)
+  row.icon:SetTexCoord(0.07, 0.93, 0.07, 0.93)
+  row.name = S.Text(row, "", nil, nil, 290, 13, S.GOLD)
+  row.name:SetPoint("TOPLEFT", 42, -5)
+  row.name:SetWordWrap(false)
+  row.sub = S.Text(row, "", nil, nil, 290, 10, S.GREY)
+  row.sub:SetPoint("TOPLEFT", 42, -20)
+  row.sub:SetWordWrap(false)
+  row.word = S.Text(row, "", nil, nil, 70, 12, S.GREY)
+  row.word:SetPoint("LEFT", 338, 0)
+  row.word:SetJustifyH("CENTER")
+  row.a = S.Text(row, "", nil, nil, 104, 12, S.WHITE)
+  row.a:SetPoint("RIGHT", -124, 4)
+  row.a:SetJustifyH("RIGHT")
+  row.aLabel = S.Text(row, "", nil, nil, 104, 9, S.DIM)
+  row.aLabel:SetPoint("RIGHT", -124, -9)
+  row.aLabel:SetJustifyH("RIGHT")
+  row.b = S.Text(row, "", nil, nil, 104, 12, S.WHITE)
+  row.b:SetPoint("RIGHT", -12, 4)
+  row.b:SetJustifyH("RIGHT")
+  row.bLabel = S.Text(row, "", nil, nil, 104, 9, S.DIM)
+  row.bLabel:SetPoint("RIGHT", -12, -9)
+  row.bLabel:SetJustifyH("RIGHT")
+  row.done = SmallButton(row, "done", "Done")
+  row.done:SetPoint("RIGHT", -8, 0)
+  row.later = SmallButton(row, "later", "Later")
+  row.later:SetPoint("RIGHT", row.done, "LEFT", -4, 0)
+  row.pass = SmallButton(row, "pass", "Pass")
+  row.pass:SetPoint("RIGHT", row.later, "LEFT", -4, 0)
+  row.tick = row:CreateTexture(nil, "OVERLAY")
+  row.tick:SetSize(18, 18)
+  row.tick:SetPoint("RIGHT", -10, 0)
+  row.tick:SetTexture(SMALL.done)
+  row:SetScript("OnClick", function(self) if self.model and self.model.onClick then self.model.onClick(self.model) end end)
+  row:SetScript("OnEnter", function(self)
+    local m = self.model
+    if not (m and (m.tip or (m.name and self.name:IsTruncated()))) then return end
+    GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+    GameTooltip:SetText(m.name or "", 1, 0.82, 0)
+    if m.tip then GameTooltip:AddLine(m.tip, 1, 1, 1, true) end
+    GameTooltip:Show()
+  end)
+  row:SetScript("OnLeave", function() GameTooltip:Hide() end)
+
+  function row:Set(m)
+    self.model = m
+    if not m then self:Hide() return end
+    self:Show()
+    self.icon:SetShown(m.icon ~= nil)
+    if m.icon then self.icon:SetTexture(m.icon) end
+    self.name:ClearAllPoints()
+    self.name:SetPoint("TOPLEFT", m.icon and 42 or 12, m.sub and -5 or -11)
+    self.sub:ClearAllPoints()
+    self.sub:SetPoint("TOPLEFT", m.icon and 42 or 12, -20)
+    self.name:SetText(m.name or "\226\128\166")
+    S.Color(self.name, m.section and S.YELLOW or (m.done and S.DIM) or S.GOLD)
+    self.sub:SetText(m.sub or "")
+    self.word:SetText(m.word or "")
+    S.Color(self.word, m.wordColor or S.GREY)
+    self.a:SetText(m.a or ""); self.aLabel:SetText(m.a and m.aLabel or "")
+    self.b:SetText(m.b or ""); self.bLabel:SetText(m.b and m.bLabel or "")
+    if m.bColor then S.Color(self.b, m.bColor) else S.Color(self.b, S.WHITE) end
+    local calls = m.call ~= nil and not m.done
+    self.done:SetShown(calls); self.later:SetShown(calls); self.pass:SetShown(calls)
+    self.tick:SetShown(m.done == true)
+    if calls then
+      self.b:ClearAllPoints(); self.b:SetPoint("RIGHT", -92, 4)
+      self.bLabel:ClearAllPoints(); self.bLabel:SetPoint("RIGHT", -92, -9)
+      self.a:ClearAllPoints(); self.a:SetPoint("RIGHT", -204, 4)
+      self.aLabel:ClearAllPoints(); self.aLabel:SetPoint("RIGHT", -204, -9)
+    else
+      self.b:ClearAllPoints(); self.b:SetPoint("RIGHT", -12, 4)
+      self.bLabel:ClearAllPoints(); self.bLabel:SetPoint("RIGHT", -12, -9)
+      self.a:ClearAllPoints(); self.a:SetPoint("RIGHT", -124, 4)
+      self.aLabel:ClearAllPoints(); self.aLabel:SetPoint("RIGHT", -124, -9)
+    end
+    self:SetAlpha(m.done and 0.6 or 1)
+  end
+  row.done:SetScript("OnClick", function() if row.model and row.model.call then UI.CallState(row.model.call, "done") end end)
+  row.later:SetScript("OnClick", function() if row.model and row.model.call then UI.CallState(row.model.call, "later") end end)
+  row.pass:SetScript("OnClick", function() if row.model and row.model.call then UI.CallState(row.model.call, "pass") end end)
+  return row
+end
+
+function UI.CallState(call, state)
+  G.SetCallState(call.call, state, { id = call.id })
+  UI.Refresh()
+end
+
+---------------------------------------------------------------------------
+-- Pages: a header, the rows, Back / More
+---------------------------------------------------------------------------
+
+local function NewPage(def)
+  local page = CreateFrame("Frame", nil, content)
+  page:SetAllPoints(content)
+  page:Hide()
+  page.def = def
+  page.title = S.Heading(page, def.name, 10, -8, (def.key == "today" or def.key == "money") and (W - 350) or (W - 20))
+  page.title.rule:SetWidth(W - 20)
+  page.right = S.Text(page, "", nil, nil, 300, 11, S.GREY)
+  page.right:SetPoint("TOPRIGHT", -12, -8)
+  page.right:SetJustifyH("RIGHT")
+  page.rows = {}
+  for i = 1, ROWS do page.rows[i] = NewRow(page, i) end
+  page.empty = S.Note(page, 20, -(HEADER + 30), W - 40, 2, 14, S.GREY)
+  page.empty:SetJustifyH("CENTER")
+  page.action = S.NewButton(page, "Scan", nil, nil, 120, nil, 13, 30)
+  page.action:SetPoint("TOP", page.empty, "BOTTOM", 0, -10)
+  page.action:Hide()
+  page.back = S.NewButton(page, "Back", 10, -(H - 30), 90, function() UI.Back(page) end, 12, 26)
+  page.more = S.NewButton(page, "More", nil, nil, 90, function() page.pageIndex = (page.pageIndex or 1) + 1; UI.Draw(page) end, 12, 26)
+  page.more:SetPoint("BOTTOMRIGHT", -10, 4)
+  page.prev = S.NewButton(page, "Previous", nil, nil, 90, function() page.pageIndex = math.max(1, (page.pageIndex or 1) - 1); UI.Draw(page) end, 12, 26)
+  page.prev:SetPoint("RIGHT", page.more, "LEFT", -6, 0)
+  page.count = S.Text(page, "", nil, nil, 200, 11, S.DIM)
+  page.count:SetPoint("BOTTOM", 0, 10)
+  page.count:SetJustifyH("CENTER")
+  page.stack = {}
+  return page
+end
+
+-- A view: { title, rows = { models }, empty = "text", action = { label, fn }, right = "text" }
+function UI.Show(page, view, push)
+  if push and page.view then table.insert(page.stack, page.view) end
+  page.view = view
+  page.pageIndex = 1
+  UI.Draw(page)
+end
+
+function UI.Back(page)
+  local previous = table.remove(page.stack)
+  if previous then
+    page.view = previous
+    page.pageIndex = 1
+    UI.Draw(page)
+  end
+end
+
+function UI.Draw(page)
+  local view = page.view or { rows = {} }
+  page.title:SetText(view.title or page.def.name)
+  page.right:SetText(view.right or "")
+  local rows, index, pageCount = L.Page(view.rows or {}, page.pageIndex or 1, ROWS)
+  page.pageIndex = index
+  for i, row in ipairs(page.rows) do row:Set(rows[i]) end
+  local none = #(view.rows or {}) == 0
+  page.empty:SetShown(none)
+  page.empty:SetText(none and (view.empty or "Nothing") or "")
+  if none and view.action then
+    page.action.label:SetText(view.action.label)
+    page.action:SetScript("OnClick", view.action.fn)
+    page.action:Show()
+  else
+    page.action:Hide()
+  end
+  page.back:SetShown(#page.stack > 0)
+  page.more:SetShown(pageCount > 1 and index < pageCount)
+  page.prev:SetShown(pageCount > 1 and index > 1)
+  page.count:SetText(pageCount > 1 and (index .. " / " .. pageCount) or "")
+  for _, extra in ipairs(page.extras or {}) do extra:SetShown(#page.stack == 0) end
+  S.FadeIn(page, 0.1)
+end
+
+---------------------------------------------------------------------------
+-- Row models (the one place lists become rows)
+---------------------------------------------------------------------------
+
+local WORD_COLORS = { Post = S.GREEN, Hold = { 0.94, 0.75, 0.38 }, Vendor = S.GREY, Make = S.GREEN, Wait = { 0.94, 0.75, 0.38 }, Skip = S.DIM, Fast = S.GREEN, Slow = { 0.94, 0.75, 0.38 }, ["?"] = S.DIM }
+
+local function ItemIcon(itemID, fallback)
+  local _, _, _, icon = G.Item(itemID)
+  return icon or fallback or ICONS .. "INV_Misc_QuestionMark"
+end
+
+local function Open(name)
+  return function() G.Search(name) end
+end
+
+local function SellsWord(level)
+  local word = L.SellsWord(level)
+  return word, WORD_COLORS[word]
+end
+
+-- A call: "Buy 20 · ≤ 9s" with Done / Later / Pass.
+local function CallModel(call)
+  local name = call.name or (call.id and G.ItemName(call.id)) or (call.recipe and tostring(call.recipe)) or L.ACT_WORDS[call.act] or ""
+  local sub = L.CallText(call)
+  if call.why then sub = sub .. "  \194\183  " .. call.why end
+  if call.where and call.act ~= "buy" then sub = sub .. "  \194\183  " .. call.where end
+  local item = call.id and P.DataItem(call.id)
+  local word, color
+  if item and item.sells then word, color = SellsWord(item.sells) elseif call.id then word, color = SellsWord((P.Sells(call.id))) end
+  return {
+    icon = call.id and ItemIcon(call.id) or (call.key == "farm" and ICONS .. "INV_Pick_02") or (call.act == "visit" and ICONS .. "INV_Misc_Coin_17") or ICONS .. "INV_Misc_Note_01",
+    name = name, sub = sub, word = word, wordColor = color,
+    a = call.price and L.MoneyColor(call.price) or nil, aLabel = (call.act == "buy") and "Max" or "Price",
+    b = call.gain and L.Gain(call.gain) or nil, bLabel = call.key == "farm" and "Per hour" or "Gain", bColor = S.GREEN,
+    call = call, done = call.done ~= nil,
+    onClick = function() if G.DoCall(call) == "ah" then G.Print("Open the auction house") end end,
+    tip = call.note,
+  }
+end
+
+local function DealModel(deal)
+  local word, color = SellsWord(deal.sells)
+  return {
+    icon = ItemIcon(deal.id), name = deal.name, sub = math.floor(deal.off * 100 + 0.5) .. "% under usual  \194\183  " .. deal.units .. " listed",
+    word = word, wordColor = color,
+    a = L.MoneyColor(deal.now), aLabel = "Now", b = L.MoneyColor(deal.usual), bLabel = "Usual",
+    onClick = Open(deal.name), tip = "Gain " .. L.Money(deal.gain) .. " each",
+  }
+end
+
+local function FlipModel(flip)
+  return {
+    icon = ItemIcon(flip.id), name = flip.name, sub = "Buy, sell to a vendor",
+    a = L.MoneyColor(flip.now), aLabel = "AH", b = L.MoneyColor(flip.vendor), bLabel = "Vendor",
+    word = L.Gain(flip.gain), wordColor = S.GREEN, onClick = Open(flip.name),
+  }
+end
+
+local function BagModel(row)
+  local sub = row.count .. " in bags"
+  if row.craft then sub = sub .. "  \194\183  " .. row.craft end
+  if row.note then sub = sub .. "  \194\183  " .. row.note end
+  local word, color = SellsWord(row.sells)
+  return {
+    icon = row.icon, name = row.suffix and (row.name .. " " .. row.suffix) or row.name, sub = sub,
+    word = row.held and "Flip" or row.word, wordColor = WORD_COLORS[row.word] or S.GREY,
+    a = row.now and L.MoneyColor(row.now) or nil, aLabel = "Now", b = row.usual and L.MoneyColor(row.usual) or nil, bLabel = "Usual",
+    onClick = Open(row.suffix and (row.name .. " " .. row.suffix) or row.name), tip = "Sells " .. word,
+  }
+end
+
+local function RecipeModel(r)
+  local name = r.name or "?"
+  if r.who then name = name .. "  |cff808080" .. r.who .. "|r" end
+  local word, color = r.signal, WORD_COLORS[r.signal]
+  local sub = (r.sellsLevel and ("Sells " .. L.SellsWord(r.sellsLevel)) or "Sells ?") .. (r.incomplete and "  \194\183  cost ?" or "")
+  return {
+    icon = r.icon or ItemIcon(r.out), name = name, sub = sub, word = word, wordColor = color,
+    a = L.MoneyColor(r.cost), aLabel = "Cost", b = r.profit and L.Gain(r.profit) or (r.sells and L.MoneyColor(r.sells)) or nil,
+    bLabel = r.profit and "Profit" or "Sells", bColor = r.profit and (r.profit > 0 and S.GREEN or S.RED) or S.WHITE,
+    onClick = Open(G.ItemName(r.out)), tip = "Sells for " .. L.Money(r.sells),
+  }
+end
+
+local function VisitModel(v)
+  return {
+    icon = ICONS .. "INV_Misc_Coin_17", name = v.name, sub = v.zone .. "  \194\183  " .. v.why,
+    b = L.Gain(v.gain), bLabel = "Gain", bColor = S.GREEN, done = v.done,
+    word = v.done and "Visited" or nil, wordColor = S.DIM,
+    onClick = function()
+      G.MarkVisited(v.npcID, not v.done)
+      UI.Refresh()
+    end,
+    tip = v.x and string.format("%.0f, %.0f", v.x * 100, v.y * 100) or nil,
+  }
+end
+
+local function Section(label, n, fn, sub)
+  return { name = label .. (n and ("  " .. n) or ""), sub = sub, section = true, onClick = fn, icon = nil }
+end
+
+---------------------------------------------------------------------------
+-- Today: the call sheet
+---------------------------------------------------------------------------
+
+local function Right()
+  local data = P.Data()
+  local text = P.SourceText()
+  if data then text = "Updated " .. L.AgeText(data.age) .. "  \194\183  " .. text end
+  local gain = L.SessionGain(G.session.startMoney, GetMoney())
+  if gain and gain ~= 0 then text = L.Gain(gain) .. " today  \194\183  " .. text end
+  return text
+end
+
+local function BagLists()
+  local lists = { Post = {}, Hold = {}, Vendor = {} }
+  for _, row in ipairs(G.BagRows()) do
+    local list = lists[row.word]
+    if list then table.insert(list, BagModel(row)) end
+  end
+  return lists
+end
+
+function UI.TodayView(page)
+  local rows = {}
+  local data = P.Data()
+  local mine, others = G.Calls()
+  local notes = L.Notes(data and data.advice)
+  for _, note in ipairs(notes) do
+    table.insert(rows, { name = note, section = true, icon = ICONS .. "INV_Misc_Note_02" })
+  end
+  for _, call in ipairs(mine) do table.insert(rows, CallModel(call)) end
+  local holding = L.Holding(G.db.calls)
+  if #holding > 0 then
+    table.insert(rows, Section("Holding", #holding, function()
+      local list = {}
+      for _, h in ipairs(holding) do
+        table.insert(list, { icon = ItemIcon(h.id), name = h.id and G.ItemName(h.id) or h.call, sub = h.qty .. " held for a flip",
+          a = L.MoneyColor(h.paid), aLabel = "Paid", word = "Flip", wordColor = { 0.6, 0.84, 1 } })
+      end
+      UI.Show(page, { title = "Holding", rows = list }, true)
+    end))
+  end
+  if #others > 0 then
+    table.insert(rows, Section("Other chars", #others, function()
+      local list = {}
+      for _, call in ipairs(others) do
+        local m = CallModel(call)
+        m.sub = (call.who or "") .. "  \194\183  " .. (m.sub or "")
+        table.insert(list, m)
+      end
+      UI.Show(page, { title = "Other chars", rows = list }, true)
+    end))
+  end
+  -- The live checklist from the bags and Auctionator (always)
+  local lists = BagLists()
+  for _, entry in ipairs({ { "Sell", "Post" }, { "Hold", "Hold" }, { "Vendor", "Vendor" } }) do
+    local label, key = entry[1], entry[2]
+    if #lists[key] > 0 then
+      table.insert(rows, Section(label, #lists[key], function()
+        UI.Show(page, { title = label, rows = lists[key], right = Right() }, true)
+      end, key == "Post" and "Post at usual" or key == "Hold" and "Low today" or "Vendor pays more"))
+    end
+  end
+  local results = G.scan.results
+  if results then
+    local proven = L.RankDeals(results.deals, G.db.settings.showUnproven)
+    if #proven > 0 then table.insert(rows, Section("Buy", #proven, function() UI.Select("deals") end, "Deals")) end
+    if #results.flips > 0 then table.insert(rows, Section("Vendor flips", #results.flips, function() UI.Select("vendor") end)) end
+  end
+  local makes = 0
+  for _, r in ipairs(G.LedgerRows()) do if r.signal == "Make" then makes = makes + 1 end end
+  if makes > 0 then table.insert(rows, Section("Craft", makes, function() UI.Select("ledger") end, "Worth making")) end
+  local visits = 0
+  for _, v in ipairs(G.VisitList()) do if not v.done then visits = visits + 1 end end
+  if visits > 0 then table.insert(rows, Section("Visit", visits, function() UI.Select("vendor") end, "Vendors worth a trip")) end
+  local empty = P.Source() and "Nothing to do" or "Scan first"
+  return { title = (L.CallsBrief(mine) or "Today") .. "  \194\183  " .. Right(), rows = rows, empty = empty,
+    action = not P.Source() and { label = "Scan", fn = G.StartScan } or nil }
+end
+
+---------------------------------------------------------------------------
+-- Deals, Vendor, Ledger, Money
+---------------------------------------------------------------------------
+
+function UI.DealsView(page)
+  local results = G.scan.results
+  local rows = {}
+  local deals = results and L.RankDeals(results.deals, G.db.settings.showUnproven) or {}
+  for _, deal in ipairs(deals) do table.insert(rows, DealModel(deal)) end
+  local right = P.SourceText()
+  local raw = P.env.data()
+  if type(raw) == "table" and type(raw.budget) == "number" then right = "Budget " .. L.Money(raw.budget) .. "  \194\183  " .. right end
+  local view = { title = "Deals", rows = rows, right = right, empty = P.Source() and (G.scan.running and "Looking\226\128\166" or "No deals today") or "Scan first" }
+  if not P.Source() then view.action = { label = "Scan", fn = G.StartScan } end
+  return view
+end
+
+function UI.VendorView(page)
+  local rows = {}
+  local results = G.scan.results
+  local flips = results and results.flips or {}
+  if #flips > 0 then
+    table.insert(rows, Section("Below vendor price", #flips, nil, "Buy, sell to a vendor"))
+    for i = 1, math.min(#flips, 6) do table.insert(rows, FlipModel(flips[i])) end
+    if #flips > 6 then
+      table.insert(rows, Section("All", #flips, function()
+        local list = {}
+        for _, f in ipairs(flips) do table.insert(list, FlipModel(f)) end
+        UI.Show(page, { title = "Below vendor price", rows = list }, true)
+      end))
+    end
+  end
+  local visits = G.VisitList()
+  if #visits > 0 then
+    table.insert(rows, Section("Visit", #visits, nil, "Vendors worth a trip"))
+    for _, v in ipairs(visits) do table.insert(rows, VisitModel(v)) end
+  end
+  return { title = "Vendor", rows = rows, right = P.SourceText(), empty = P.Source() and "Nothing today" or "Scan first",
+    action = not P.Source() and { label = "Scan", fn = G.StartScan } or nil }
+end
+
+function UI.LedgerView(page)
+  local professions = G.Professions()
+  local chosen = page.profession
+  if chosen and not tContains(professions, chosen) then chosen = nil end
+  page.profession = chosen or professions[1]
+  local rows = {}
+  for _, r in ipairs(G.LedgerRows(page.profession)) do table.insert(rows, RecipeModel(r)) end
+  UI.ProfessionTabs(page, professions)
+  return { title = page.profession or "Ledger", rows = rows, right = P.SourceText(),
+    empty = #professions == 0 and "Open a profession" or "No recipes" }
+end
+
+function UI.ProfessionTabs(page, professions)
+  page.extras = page.extras or {}
+  for _, b in ipairs(page.extras) do b:Hide() end
+  local x = 10
+  for i, prof in ipairs(professions) do
+    local b = page.extras[i]
+    if not b then
+      b = S.NewButton(page, prof, 0, 0, 110, nil, 11, 22)
+      page.extras[i] = b
+    end
+    b.label:SetText(prof)
+    b:ClearAllPoints()
+    b:SetPoint("BOTTOMLEFT", x, 6)
+    b:SetScript("OnClick", function() page.profession = prof; UI.Refresh() end)
+    S.SetSelected(b, prof == page.profession)
+    b:Show()
+    x = x + 114
+  end
+end
+
+local PERIOD_INDEX = { today = 1, week = 2, month = 3, all = 4 }
+
+function UI.MoneyView(page)
+  page.period = page.period or "today"
+  local today = M.Day(Now())
+  local store = page.char and G.MoneyStore(page.char) or G.MoneyAll()
+  local sum = M.Sum(store, M.From(page.period, today), today)
+  local rows = {}
+  table.insert(rows, { name = "In", section = true, b = L.MoneyColor(sum.inTotal), bLabel = "Total", bColor = S.GREEN })
+  for _, r in ipairs(M.Rows(sum, "in")) do
+    table.insert(rows, { name = r.label, icon = ICONS .. "INV_Misc_Coin_01", b = L.MoneyColor(r.amount), bLabel = "In" })
+  end
+  table.insert(rows, { name = "Out", section = true, b = L.MoneyColor(sum.outTotal), bLabel = "Total", bColor = S.RED })
+  for _, r in ipairs(M.Rows(sum, "out")) do
+    table.insert(rows, { name = r.label, icon = ICONS .. "INV_Misc_Coin_03", b = L.MoneyColor(r.amount), bLabel = "Out" })
+  end
+  local flips, bought, sold = M.FlipTotal(G.db.money.flips)
+  local callsProfit, callsN = L.CallsProfit(G.db.calls, Now() - 7 * L.DAY)
+  table.insert(rows, { name = "Calls", sub = callsN .. " this week", icon = ICONS .. "INV_Misc_Note_01", b = L.Gain(callsProfit), bLabel = "Profit", bColor = callsProfit >= 0 and S.GREEN or S.RED })
+  if bought > 0 or sold > 0 then
+    table.insert(rows, { name = "Flips", sub = "Bought " .. L.Money(bought) .. "  \194\183  Sold " .. L.Money(sold), icon = ICONS .. "INV_Misc_Bag_10_Blue", b = L.Gain(flips), bLabel = "Profit", bColor = flips >= 0 and S.GREEN or S.RED })
+  end
+  local posts = G.PostStats()
+  if posts.posted > 0 then
+    local sub = posts.sold .. " sold  \194\183  " .. posts.expired .. " expired  \194\183  " .. posts.cancelled .. " cancelled"
+    if posts.bestDur then sub = sub .. "  \194\183  best " .. posts.bestDur .. "h" end
+    table.insert(rows, { name = "Posts", sub = sub, icon = ICONS .. "INV_Scroll_03",
+      b = posts.rate and (math.floor(posts.rate * 100 + 0.5) .. "%") or "?", bLabel = "Sell rate" })
+  end
+  UI.MoneyBars(page, sum, today)
+  local rate = G.SessionRate()
+  local title = "Money  \194\183  Net " .. L.Gain(sum.net)
+  if rate then title = title .. "  \194\183  " .. L.Gain(rate) .. "/h" end
+  page.periods:Select(PERIOD_INDEX[page.period])
+  return { title = title, rows = rows, empty = "Nothing yet" }
+end
+
+-- A small bar per day under the list: green up, red down.
+function UI.MoneyBars(page, sum, today)
+  local n = page.period == "today" and 1 or page.period == "week" and 7 or 30
+  local BARS_W = 300
+  if not page.bars then
+    page.bars = {}
+    page.barFrame = CreateFrame("Frame", nil, page)
+    page.barFrame:SetSize(BARS_W, 24)
+    page.barFrame:SetPoint("TOPRIGHT", -12, -4)
+  end
+  local bars = M.Bars(sum, today, n)
+  local peak = 1
+  for _, v in ipairs(bars) do peak = math.max(peak, math.abs(v)) end
+  local width = math.max(2, math.floor(BARS_W / n) - 2)
+  for i = 1, math.max(n, #page.bars) do
+    local bar = page.bars[i]
+    if not bar then
+      bar = page.barFrame:CreateTexture(nil, "ARTWORK")
+      page.bars[i] = bar
+    end
+    local v = bars[i]
+    if v then
+      bar:ClearAllPoints()
+      bar:SetPoint("BOTTOMLEFT", (i - 1) * (width + 2), 0)
+      bar:SetSize(width, math.max(2, 22 * math.abs(v) / peak))
+      if v >= 0 then bar:SetColorTexture(0.45, 0.9, 0.5, 0.8) else bar:SetColorTexture(1, 0.45, 0.4, 0.8) end
+      bar:Show()
+    else
+      bar:Hide()
+    end
+  end
+end
+
+---------------------------------------------------------------------------
+-- The window
+---------------------------------------------------------------------------
+
+local VIEWS = { today = UI.TodayView, deals = UI.DealsView, vendor = UI.VendorView, ledger = UI.LedgerView, money = UI.MoneyView }
+
+function UI.Refresh()
+  if not (window and window:IsShown() and current) then return end
+  local page = pages[current]
+  if #page.stack > 0 then
+    -- a sub-list stays; only its numbers refresh on the next open
+    UI.Draw(page)
+    return
+  end
+  UI.Show(page, VIEWS[current](page))
+end
+
+function UI.Select(key)
+  if not pages[key] then key = "today" end
+  current = key
+  for k, page in pairs(pages) do
+    page:SetShown(k == key)
+    tabs[k]:SetOn(k == key)
+  end
+  local page = pages[key]
+  page.stack = {}
+  if key == "deals" or key == "vendor" or key == "today" then
+    G.Scan(function() if current == key then UI.Refresh() end end)
+  end
+  UI.Show(page, VIEWS[key](page))
+end
+
+local function ModeControl(parent)
+  local group = S.Segments(parent, L.MODES, W - 322, -2, 312, 24, function(index)
+    G.SetMode(index)
+    UI.Refresh()
+  end)
+  group:Select(G.Mode())
+  return group
+end
+
+local function Build()
+  window = CreateFrame("Frame", "TenMinuteGoblinFrame", UIParent, "BackdropTemplate")
+  window:SetPoint("CENTER")
+  window:SetFrameStrata("HIGH")
+  window:SetToplevel(true)
+  local inset = S.INSET
+  window:SetSize(W + inset.left + inset.right, H + inset.top + inset.bottom)
+  S.Chrome(window, "Ten Minute Goblin")
+  content = CreateFrame("Frame", nil, window)
+  content:SetPoint("TOPLEFT", inset.left, -inset.top)
+  content:SetSize(W, H)
+  local back = S.Surface(content, "BACKGROUND", -3, 0.95)
+  back:SetAllPoints()
+  back:SetAlpha(0.9)
+
+  pages, tabs = {}, {}
+  local previous
+  for _, def in ipairs(PAGES) do
+    pages[def.key] = NewPage(def)
+    local tab = S.SideTab(window, def.icon, def.name, function() UI.Select(def.key) end)
+    if previous then tab:SetPoint("TOPLEFT", previous, "BOTTOMLEFT", 0, -2)
+    else tab:SetPoint("TOPLEFT", window, "TOPRIGHT", -6 / S.TAB_SCALE, -52 / S.TAB_SCALE) end
+    tabs[def.key] = tab
+    previous = tab
+  end
+  -- Today: the goblin mode; Money: periods
+  pages.today.mode = ModeControl(pages.today)
+  pages.today.extras = {}
+  for _, b in ipairs(pages.today.mode.buttons) do table.insert(pages.today.extras, b) end
+  pages.money.periods = S.Segments(pages.money, { "Today", "Week", "Month", "All" }, 10, -(H - 32), 320, 26, function(index)
+    pages.money.period = M.PERIODS[index]
+    UI.Refresh()
+  end)
+  pages.money.extras = {}
+  for _, b in ipairs(pages.money.periods.buttons) do table.insert(pages.money.extras, b) end
+  pages.money.back:Hide()
+  pages.deals.unproven = S.NewButton(pages.deals, "Unproven", 10, -(H - 32), 110, function()
+    G.db.settings.showUnproven = not G.db.settings.showUnproven
+    S.SetSelected(pages.deals.unproven, G.db.settings.showUnproven)
+    UI.Refresh()
+  end, 12, 26)
+  S.SetSelected(pages.deals.unproven, G.db.settings.showUnproven)
+  pages.deals.extras = { pages.deals.unproven }
+
+  window.version = S.Text(window, "", nil, nil, 120, 10, S.DIM)
+  window.version:SetPoint("BOTTOMLEFT", inset.left + 6, 4)
+  local version = C_AddOns and C_AddOns.GetAddOnMetadata and C_AddOns.GetAddOnMetadata("TenMinuteGoblin", "Version")
+  window.version:SetText(type(version) == "string" and ("v" .. version) or "")
+
+  window:SetScript("OnShow", function()
+    if PlaySound and SOUNDKIT then PlaySound(SOUNDKIT.IG_CHARACTER_INFO_OPEN) end
+    pages.today.mode:Select(G.Mode())
+  end)
+  window:SetScript("OnHide", function()
+    if PlaySound and SOUNDKIT then PlaySound(SOUNDKIT.IG_CHARACTER_INFO_CLOSE) end
+  end)
+  table.insert(UISpecialFrames, "TenMinuteGoblinFrame")
+  S.RegisterWindow(window)
+  window:Hide()
+  G.OnChange(function(what)
+    if what.mode and pages.today.mode then pages.today.mode:Select(G.Mode()) end
+    UI.Refresh()
+  end)
+end
+
+function UI.Open(key)
+  if not G.db then return end
+  if not window then Build() end
+  S.Fit(window, 0.95)
+  if not window:IsShown() then window:Show() end
+  window:Raise()
+  UI.Select(key or current or "today")
+end
+
+function UI.Toggle(key)
+  if window and window:IsShown() and (key == nil or key == current) then window:Hide() return end
+  UI.Open(key)
+end
+
+function UI.IsShown() return window ~= nil and window:IsShown() end
+
+---------------------------------------------------------------------------
+-- The briefing: a small card after login, when the data addon is there
+---------------------------------------------------------------------------
+
+local toast
+function UI.Briefing()
+  local data = P.Data()
+  if not data then return end
+  local mine = G.Calls()
+  local brief = L.CallsBrief(mine)
+  local notes = L.Notes(data.advice)
+  if not brief and #notes == 0 then return end
+  if not toast then
+    toast = CreateFrame("Frame", "TenMinuteGoblinBriefing", UIParent, "BackdropTemplate")
+    toast:SetSize(340, 120)
+    toast:SetPoint("TOP", 0, -120)
+    toast:SetFrameStrata("HIGH")
+    S.Chrome(toast, "Goblin")
+    local inset = S.INSET
+    toast.body = CreateFrame("Frame", nil, toast)
+    toast.body:SetPoint("TOPLEFT", inset.left, -inset.top)
+    toast.body:SetPoint("BOTTOMRIGHT", -inset.right, inset.bottom)
+    local back = S.Surface(toast.body, "BACKGROUND", -3, 0.95)
+    back:SetAllPoints()
+    back:SetAlpha(0.9)
+    toast.lines = {}
+    for i = 1, 4 do
+      toast.lines[i] = S.Text(toast.body, "", 10, -6 - (i - 1) * 16, 290, i == 1 and 13 or 11, i == 1 and S.YELLOW or S.GREY)
+      toast.lines[i]:SetWordWrap(false)
+    end
+    toast.open = S.NewButton(toast.body, "Open", nil, nil, 90, function() toast:Hide(); UI.Open("today") end, 12, 24)
+    toast.open:SetPoint("BOTTOMRIGHT", -6, 4)
+    toast.age = S.Text(toast.body, "", nil, nil, 150, 10, S.DIM)
+    toast.age:SetPoint("BOTTOMLEFT", 10, 10)
+    table.insert(UISpecialFrames, "TenMinuteGoblinBriefing")
+  end
+  local lines = { brief or "Notes" }
+  for _, note in ipairs(notes) do table.insert(lines, note) end
+  for i, line in ipairs(toast.lines) do line:SetText(lines[i] or "") end
+  toast:SetHeight(S.INSET.top + S.INSET.bottom + 16 * math.max(#lines, 1) + 40)
+  toast.age:SetText("Updated " .. L.AgeText(data.age))
+  toast:Show()
+  S.FadeIn(toast, 0.3)
+end

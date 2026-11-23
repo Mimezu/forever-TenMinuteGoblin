@@ -1,0 +1,329 @@
+-- lua5.1 tests\test_logic.lua [addon folder]
+local folder = arg[1] or "."
+dofile(folder .. "/Logic.lua")
+local L = TenMinuteGoblin.Logic
+local fails = 0
+
+local function eq(a, b, msg)
+  if a ~= b then
+    fails = fails + 1
+    print("FAIL " .. msg .. ": " .. tostring(a) .. " ~= " .. tostring(b))
+  end
+end
+local function near(a, b, msg)
+  if type(a) ~= "number" or math.abs(a - b) > 0.5 then
+    fails = fails + 1
+    print("FAIL " .. msg .. ": " .. tostring(a) .. " ~= " .. tostring(b))
+  end
+end
+
+-- Money ------------------------------------------------------------------
+eq(L.Money(123456), "12g 34s", "gold and silver")
+eq(L.Money(120000), "12g", "gold only")
+eq(L.Money(1234), "12s 34c", "silver and copper")
+eq(L.Money(1200), "12s", "silver only")
+eq(L.Money(5), "5c", "copper")
+eq(L.Money(0), "0c", "zero")
+eq(L.Money(-350), "-3s 50c", "negative")
+eq(L.Money(nil), "?", "nil money")
+eq(L.Money(1395), "13s 95c", "mithril bar")
+eq(L.Gain(2000), "+20s", "gain plus")
+eq(L.Gain(-50), "-50c", "gain minus")
+eq(L.MoneyColor(100):find("|cffc7c7cf1s|r", 1, true) ~= nil, true, "silver colour")
+eq(L.AgeText(30), "now", "age now")
+eq(L.AgeText(2400), "40m", "age minutes")
+eq(L.AgeText(7300), "2h", "age hours")
+eq(L.AgeText(2 * 86400 + 5), "2d", "age days")
+eq(L.AgeText(nil), "?", "age nil")
+
+-- Median / Stats -----------------------------------------------------------
+eq(L.Median({ 3, 1, 2 }), 2, "median odd")
+eq(L.Median({ 4, 1, 2, 3 }), 2.5, "median even")
+eq(L.Median({}), nil, "median empty")
+
+-- Mithril Bar from the real database (day:min/qty)
+local mithril = {
+  { day = 2503, min = 1500, qty = 2 }, { day = 2504, min = 2000, qty = 242 }, { day = 2507, min = 700, qty = 448 },
+  { day = 2508, min = 699, qty = 305 }, { day = 2509, min = 1750, qty = 249 }, { day = 2510, min = 1499, qty = 963 },
+  { day = 2511, min = 1370, qty = 1116 }, { day = 2514, min = 2300, qty = 1658 }, { day = 2515, min = 1300, qty = 1794 },
+  { day = 2516, min = 1450, qty = 410 }, { day = 2517, min = 1199, qty = 589 }, { day = 2518, min = 1395, qty = 558 },
+}
+local s = L.Stats(mithril, 2518)
+eq(s.days, 12, "stats days")
+near(s.usual, 1422.5, "stats usual is the median of daily minimums")
+eq(s.low, 699, "stats low"); eq(s.high, 2300, "stats high")
+eq(s.age, 0, "stats age today")
+eq(s.lastMin, 1395, "stats last min")
+eq(s.qty >= 400, true, "stats median qty")
+eq(s.turnover >= 2, true, "stats turnover seen (qty drops while price holds)")
+eq(L.Stats({}, 1), nil, "stats empty")
+eq(L.Stats({ { day = 1, min = 0 } }, 1), nil, "stats zero prices dropped")
+eq(L.Stats(nil, 1), nil, "stats nil")
+
+-- Sells -------------------------------------------------------------------
+local level, conf = L.Sells(s, { windowDays = 12 })
+eq(level, "fast", "mithril sells fast (likely)"); eq(conf, "likely", "proxy confidence")
+level, conf = L.Sells(s, { windowDays = 21 })
+eq(level, "slow", "same history over a longer scanned window: slow")
+level, conf = L.Sells(nil, { own = 3 })
+eq(level, "fast", "own sales fast"); eq(conf, "known", "own sales known")
+level, conf = L.Sells(nil, { own = 1 })
+eq(level, "slow", "one own sale slow")
+level, conf = L.Sells(nil, { sold = 0 })
+eq(level, nil, "known zero sales"); eq(conf, "known", "known zero confidence")
+level = L.Sells(nil, { sold = 7 }); eq(level, "fast", "data sold fast")
+level = L.Sells(nil, { sells = "slow" }); eq(level, "slow", "data sells word")
+level = L.Sells(nil, { rate = 0.5 }); eq(level, "fast", "tsm rate fast")
+level = L.Sells(nil, { rate = 0.1 }); eq(level, "slow", "tsm rate slow")
+level, conf = L.Sells(nil, {}); eq(level, nil, "nothing known"); eq(conf, "unknown", "unknown confidence")
+local thin = L.Stats({ { day = 1, min = 100, qty = 1 }, { day = 2, min = 100, qty = 1 } }, 2)
+level, conf = L.Sells(thin, {}); eq(level, nil, "two quiet days: unknown"); eq(conf, "unknown", "two quiet days confidence")
+eq(L.SellsWord("fast"), "Fast", "sells word fast"); eq(L.SellsWord(nil), "?", "sells word unknown")
+eq(L.SellWeight("fast"), 1, "weight fast"); eq(L.SellWeight("slow"), 0.5, "weight slow"); eq(L.SellWeight(nil), 0.2, "weight unknown")
+
+-- Deals -------------------------------------------------------------------
+-- Noise: a lone listing with a one-off high usual price
+local lone = L.Stats({ { day = 2510, min = 50000, qty = 1 }, { day = 2518, min = 5000, qty = 1 } }, 2518)
+eq(L.Deal(lone, 5000, nil), nil, "lone listing is not a deal (days and qty)")
+-- Noise: seen many days but always one listing
+local single = {}
+for d = 2510, 2518 do single[#single + 1] = { day = d, min = 10000, qty = 1 } end
+eq(L.Deal(L.Stats(single, 2518), 3000, nil), nil, "single listings never count")
+-- Noise: stale (last seen 3 days ago)
+local stale = {}
+for d = 2505, 2515 do stale[#stale + 1] = { day = d, min = 10000, qty = 20 } end
+eq(L.Deal(L.Stats(stale, 2518), 3000, nil), nil, "stale price is not a deal")
+-- Noise: small gain in copper
+local cheap = {}
+for d = 2510, 2518 do cheap[#cheap + 1] = { day = d, min = 300, qty = 50 } end
+eq(L.Deal(L.Stats(cheap, 2518), 100, "fast"), nil, "tiny gain is not a deal")
+-- Noise: 8s gain per unit but only 1-2 listed: the lot is too small
+local few = {}
+for d = 2510, 2518 do few[#few + 1] = { day = d, min = 2000, qty = 2 } end
+eq(L.Deal(L.Stats(few, 2518), 1000, "fast"), nil, "small lot is not a deal")
+-- Noise: only 20% under usual
+eq(L.Deal(s, 1150, "fast"), nil, "20% off is not a deal")
+-- Noise: a rare item whose few daily minimums swing wildly (28g today, 50g median)
+local swing = L.Stats({ { day = 2510, min = 2000000, qty = 3 }, { day = 2511, min = 6000000, qty = 3 }, { day = 2513, min = 5043000, qty = 2 },
+  { day = 2514, min = 9000000, qty = 4 }, { day = 2515, min = 3000000, qty = 3 }, { day = 2516, min = 8000000, qty = 3 }, { day = 2518, min = 2800000, qty = 3 } }, 2518)
+eq(swing.spread > 0.5, true, "swinging price has a wide spread")
+eq(L.Deal(swing, 2800000, "slow"), nil, "a swinging usual is not a usual")
+-- A real one: Solid Grinding Stone usual ~15s, today 6s
+local stone = {}
+for d = 2507, 2518 do stone[#stone + 1] = { day = d, min = 1500, qty = 30 } end
+stone[#stone].min = 600
+local deal = L.Deal(L.Stats(stone, 2518), 600, "fast")
+eq(deal ~= nil, true, "grinding stone deal")
+near(deal.gain, 1500 * 0.95 - 600, "deal gain after the cut")
+eq(deal.off > 0.5, true, "deal off")
+eq(deal.units, 20, "lot capped at 20 units"); near(deal.lot, deal.gain * 20, "lot gain")
+eq(deal.score, deal.lot, "fast score = lot gain")
+local unproven = L.Deal(L.Stats(stone, 2518), 600, nil)
+near(unproven.score, unproven.lot * 0.2, "unproven score weighted down")
+-- Ranking hides unproven by default
+local ranked = L.RankDeals({ unproven, deal }, false)
+eq(#ranked, 1, "unproven hidden")
+ranked = L.RankDeals({ unproven, deal }, true)
+eq(#ranked, 2, "unproven shown"); eq(ranked[1], deal, "best first")
+eq(L.Deal(nil, 100), nil, "deal without stats")
+eq(L.Deal(s, nil), nil, "deal without now")
+
+-- Vendor flips -------------------------------------------------------------
+local flip = L.VendorFlip(50, 300)
+eq(flip.gain, 250, "flip gain")
+eq(L.VendorFlip(300, 300), nil, "no gain no flip")
+eq(L.VendorFlip(250, 300), nil, "under 1s no flip")
+eq(L.VendorFlip(nil, 300), nil, "flip without price")
+eq(L.Deposit(1000), 150, "deposit 15%"); eq(L.Deposit(nil), 0, "deposit nil")
+local plans = { name = "Plans: Golden Scale Coif", cost = 3500, usual = 30000, sells = "slow", stock = 1, sellPrice = 875 }
+local mf = L.MerchantFlip(plans)
+near(mf.gain, 30000 * 0.95 - 3500 - 131, "merchant gain after cut and deposit")
+eq(L.MerchantFlip({ cost = 3500, usual = 30000, sells = nil }), nil, "merchant item must sell")
+eq(L.MerchantFlip({ cost = 3500, usual = 30000, sells = "fast", stock = 0 }), nil, "out of stock does not count")
+eq(L.MerchantFlip({ cost = 3500, usual = 4000, sells = "fast" }), nil, "small merchant gain")
+eq(L.MerchantFlip({ cost = 100, usual = 1500, sells = "fast" }), nil, "19s is under the 20s floor")
+local mark = L.VendorMark({ plans, { name = "Heavy Silken Thread", cost = 400, usual = 5000, sells = "fast" },
+  { name = "Thread", cost = 400, usual = 500, sells = "fast" } })
+eq(mark.items, 2, "mark counts two items")
+eq(mark.why, "Plans: Golden Scale Coif +1", "mark why")
+eq(mark.gain > 25000, true, "mark gain summed")
+eq(L.VendorMark({ { name = "x", cost = 400, usual = 500, sells = "fast" } }), nil, "no mark without gain")
+eq(L.VendorMark(nil), nil, "mark nil")
+
+-- Ledger -----------------------------------------------------------------
+local prices = {
+  [3860] = { ah = 1400, sells = "fast" },            -- Mithril Bar
+  [3466] = { ah = 2000, vendor = 400 },             -- Strong Flux
+  [7912] = { ah = 300, sells = "slow" },             -- Solid Stone
+  [7966] = { ah = 1500, sells = "fast" },            -- Solid Grinding Stone
+  [7922] = { ah = 90000, sells = "slow" },           -- a plate chest
+  [9999] = {},                                       -- unknown
+}
+local function price(id) return prices[id] end
+local stoneRecipe = { out = 7966, n = 1, r = { { id = 7912, q = 1 } } }
+local r = L.RecipeProfit(stoneRecipe, price)
+eq(r.cost, 300, "recipe cost"); eq(r.sells, 1500, "recipe sells")
+near(r.profit, 1500 * 0.95 - 300, "recipe profit after cut"); eq(r.signal, "Make", "recipe make")
+local chest = { out = 7922, n = 1, r = { { id = 3860, q = 14 }, { id = 3466, q = 2 } } }
+r = L.RecipeProfit(chest, price)
+eq(r.cost, 14 * 1400 + 2 * 400, "vendor reagent at vendor cost"); eq(r.signal, "Make", "chest makes money")
+r = L.RecipeProfit({ out = 7966, n = 1, r = { { id = 3860, q = 2 } } }, price)
+eq(r.signal, "Skip", "loss is skip")
+r = L.RecipeProfit({ out = 7966, n = 1, r = { { id = 9999, q = 1 } } }, price)
+eq(r.incomplete, true, "unknown reagent flagged"); eq(r.signal, "Wait", "unknown reagent waits")
+r = L.RecipeProfit({ out = 9999, n = 1, r = {} }, price)
+eq(r.signal, "Skip", "no product price is skip")
+r = L.RecipeProfit({ out = 7966, n = 1, r = { { id = 7912, q = 4 } } }, price)
+eq(r.signal, "Wait", "small margin waits")
+r = L.RecipeProfit({ out = 3466, n = 1, r = { { id = 7912, q = 1 } } }, price)
+eq(r.signal, "Wait", "product without sell evidence waits")
+local rows = L.RankRecipes({ { signal = "Skip", profit = -5, name = "a" }, { signal = "Make", profit = 10, name = "b" },
+  { signal = "Make", profit = 50, name = "c" }, { signal = "Wait", profit = 1, name = "d" } })
+eq(rows[1].name, "c", "make first by profit"); eq(rows[2].name, "b", "then make"); eq(rows[4].name, "a", "skip last")
+
+-- Sell word -----------------------------------------------------------------
+eq(L.SellWord(1395, 1422, 10, "fast"), "Post", "at usual: post")
+eq(L.SellWord(700, 1422, 10, "fast"), "Hold", "half of usual: hold")
+eq(L.SellWord(1200, 1422, 10, "fast"), "Post", "84% and sells fast: post")
+eq(L.SellWord(1200, 1422, 10, "slow"), "Hold", "84% and slow: hold")
+eq(L.SellWord(1200, 1422, 10, nil), "Hold", "84% unknown: hold")
+eq(L.SellWord(nil, 1422, 10, nil), "Post", "nothing listed: post")
+eq(L.SellWord(100, 150, 200, "fast"), "Vendor", "vendor beats the AH")
+eq(L.SellWord(nil, nil, 200), "Vendor", "no AH data, vendor price: vendor")
+eq(L.SellWord(nil, nil, 0), nil, "no data at all")
+eq(L.SellWord(5000, 5000, 100, "fast", true), "Vendor", "soulbound: vendor")
+eq(L.SellWord(5000, 5000, 0, "fast", true), nil, "soulbound and worthless")
+
+-- Data addon -----------------------------------------------------------------
+local now = 1700000000
+local data = {
+  version = 1, updated = now - 2400, source = "auctionator",
+  items = { [3860] = { usual = 1400, now = 1395, q = 558, days = 12, sold = 40, sells = "fast", trend = "flat", post = 1450, floor = 1100, note = "Sell before Tuesday" } },
+  advice = {
+    sell = { { id = 3860, why = "At usual", gain = 500, act = "post", qty = 12, price = 1450, call = "c1" } },
+    buy = { { id = 7966, why = "Half price", gain = 900, act = "buy", qty = 20, price = 600, call = "c2" },
+            { id = 2772, why = "Expired", gain = 100, ["until"] = now - 1, call = "c3" },
+            { id = 2771, why = "Detour", gain = 50, tier = 2, call = "c4" },
+            { id = 2770, why = "Full goblin", gain = 40, tier = 3, call = "c5" } },
+    craft = { { recipe = "r1", why = "Make", gain = 300 } },
+    farm = { { id = 3858, why = "Mithril up", gain = 20000 } },
+    notes = { "Mithril up 20%", "Quiet Sunday", "Third", "Fourth" },
+  },
+  vendors = { [1234] = { gain = 30000, items = { 7995 } } },
+  budget = 120000,
+}
+local d = L.ReadData(data, now)
+eq(d.age, 2400, "data age"); eq(d.fresh, true, "data fresh")
+eq(d.vendors[1234].gain, 30000, "vendors read")
+eq(L.ReadData({ version = 2 }, now), nil, "wrong version")
+eq(L.ReadData(nil, now), nil, "no data")
+eq(L.ReadData({ version = 1, updated = now - 4 * 3600, items = {} }, now).fresh, false, "old data not fresh")
+local counts = L.AdviceCounts(d.advice)
+eq(counts.sell, 1, "count sell"); eq(counts.buy, 4, "count buy"); eq(counts.hold, 0, "count hold"); eq(counts.farm, 1, "count farm")
+local brief = L.BriefingRows(counts)
+eq(#brief, 4, "briefing rows skip zeros"); eq(brief[1].label, "Sell", "briefing first"); eq(brief[2].n, 4, "briefing buy count")
+eq(L.Freshest({ { name = "a", updated = 10 }, nil, { name = "b", updated = 20 } }).name, "b", "freshest")
+eq(L.Freshest({}), nil, "freshest none")
+local notes = L.Notes(d.advice)
+eq(#notes, 3, "three notes at most"); eq(notes[1], "Mithril up 20%", "first note")
+eq(L.ItemNote(d.items[3860]), "Post 14s 50c \194\183 Min 11s \194\183 Sell before Tuesday", "item note")
+eq(L.ItemNote({}), nil, "empty item note")
+
+-- Calls -----------------------------------------------------------------------
+local calls = L.Calls(d.advice, now, { c1 = { state = "done", done = now - 100, t = now - 100, paid = 0 } })
+eq(#calls, 6, "expired call dropped, all tiers without a mode")
+eq(#L.Calls(d.advice, now, nil, nil, 1), 4, "Adventure: tier 1 only")
+eq(#L.Calls(d.advice, now, nil, nil, 2), 5, "Detours: tiers 1-2")
+eq(#L.Calls(d.advice, now, nil, nil, 3), 6, "Goblin: everything")
+eq(L.Mode(nil), 1, "mode default"); eq(L.Mode("3"), 3, "mode from string"); eq(L.Mode(7), 1, "bad mode is Adventure")
+eq(L.InMode(nil, 1), true, "missing tier is 1"); eq(L.InMode(2, 1), false, "tier 2 hidden in Adventure")
+local many = { buy = {} }
+for i = 1, 10 do many.buy[i] = { id = i, gain = i, call = "m" .. i } end
+eq(#L.Calls(many, now, nil, nil, 1), 4, "Adventure keeps four calls")
+eq(L.Calls(many, now, nil, nil, 1)[1].call, "m10", "the best four")
+eq(#L.Calls(many, now, nil, nil, 2), 8, "Detours keeps eight")
+eq(#L.Calls(many, now, nil, nil, 3), 10, "Goblin keeps all")
+calls = L.Calls(d.advice, now, { c1 = { state = "done", done = now - 100, t = now - 100, paid = 0 } }, nil, 1)
+eq(calls[1].call, "c2", "best open call first"); eq(calls[#calls].call, "c1", "done last")
+eq(calls[2].key, "craft", "craft call next by gain"); eq(calls[3].key, "farm", "farm after the market calls")
+eq(L.CallText(calls[1]), "Buy 20 \194\183 \226\137\164 6s", "buy call text")
+eq(L.CallText(calls[#calls]), "Post 12 \194\183 14s 50c", "post call text")
+eq(L.CallText({ key = "craft", qty = 5 }), "Craft 5", "craft call text")
+eq(L.CallText({ key = "vendor", act = "visit" }), "Visit", "visit call text")
+eq(L.CallsBrief(calls), "3 calls \194\183 ~15 min \194\183 +12s", "calls brief leaves farming's per-hour gain out")
+calls = L.Calls(d.advice, now, { c1 = { state = "done", done = now - 100, t = now - 100, paid = 0 } })
+eq(L.CallsBrief({}), nil, "no calls brief")
+eq(L.CallsBrief({ { gain = 0 } }), "1 call", "one call no gain")
+-- Pass and Later
+local outcomes = {}
+L.SetCallState(outcomes, "c2", "pass", now)
+L.SetCallState(outcomes, "farm:3858", "later", now)
+eq(outcomes.c2.state, "pass", "pass saved"); eq(outcomes.c2.done, nil, "pass is not done")
+calls = L.Calls(d.advice, now, outcomes, now - 600, 1)
+eq(#calls, 2, "passed and later calls hidden")
+calls = L.Calls(d.advice, now, outcomes, now + 1, 1)
+eq(#calls, 3, "later call back next session")
+L.SetCallState(outcomes, "c2", "done", now, { paid = 12000, qty = 20 })
+eq(outcomes.c2.done, now, "done time"); eq(outcomes.c2.paid, 12000, "done extra saved")
+eq(L.SetCallState(nil, "x", "done", now), nil, "set state without store")
+local profit2 = L.CallsProfit({ a = { state = "pass", t = now }, b = { state = "done", done = now, paid = 100, got = 300 } })
+eq(profit2, 200, "passed calls do not count as profit")
+-- A flip: buy call held, then a sell call linked with from
+local flipOut = {}
+L.SetCallState(flipOut, "b1", "done", now - 86400, { id = 7966, paid = 12000, qty = 20 })
+local holding = L.Holding(flipOut)
+eq(#holding, 1, "bought units are held"); eq(holding[1].qty, 20, "held qty"); eq(holding[1].paid, 12000, "held paid")
+eq(L.HeldFor(flipOut, 7966), "b1", "bag item is held for its call"); eq(L.HeldFor(flipOut, 1), nil, "other item not held")
+eq(L.CallsProfit(flipOut), 0, "a buy alone is not profit yet")
+L.SetCallState(flipOut, "s1", "done", now, { from = "b1", got = 27000, qty = 20 })
+flipOut.b1.sold = now
+eq(#L.Holding(flipOut), 0, "sold: nothing held")
+eq(L.CallsProfit(flipOut), 15000, "flip profit = got - the buy's paid")
+eq(L.HeldFor(flipOut, 7966), nil, "sold item no longer held")
+local profit, n = L.CallsProfit({ a = { done = now, paid = 1000, got = 1500 }, b = { done = now - 10 * 86400, paid = 100, got = 50 }, c = { done = now } }, now - 7 * 86400)
+eq(profit, 500, "calls profit this week"); eq(n, 1, "calls counted")
+eq(#L.Calls(nil, now), 0, "calls nil empty")
+
+-- Rules from the analyser
+local rules = L.RulesFrom({ cut = 0.95, minGain = 700, buyRatio = 0.6, vendorRatio = 2.5, odd = 3, bad = "x" })
+eq(rules.minGain, 700, "rule taken"); eq(rules.discount > 0.39 and rules.discount < 0.41, true, "buyRatio becomes a discount")
+eq(rules.merchantRatio, 2.5, "vendorRatio mapped"); eq(rules.odd, 3, "unknown number kept"); eq(rules.bad, nil, "strings dropped")
+eq(rules.minDays, L.Rules.minDays, "fallback for the rest"); eq(L.RulesFrom(nil).minLot, L.Rules.minLot, "no rules: fallback")
+eq(L.Deal(L.Stats(stone, 2518), 600, "fast", rules) ~= nil, true, "deal with given rules")
+-- Alts: who
+local mine, others = L.SplitCalls({ { call = "a" }, { call = "b", who = "alberich-x" }, { call = "c", who = "alt-y" } }, "alberich-x")
+eq(#mine, 2, "my calls"); eq(#others, 1, "other character's calls"); eq(others[1].call, "c", "the alt's call")
+eq(L.CallText({ key = "buy", act = "learn", price = 5000 }), "Get \194\183 50s", "learn call text")
+eq(L.Calls({ buy = { { id = 1, mins = 7, call = "m" } } }, now)[1].minutes, 7, "mins read")
+
+-- Inventory, sales, misc -------------------------------------------------------
+local inv = { bags = { [3860] = 20 }, bank = { [3860] = 5 }, mail = {}, auctions = { [3860] = { n = 10, price = 1400 } } }
+eq(L.Holdings(inv, 3860), 35, "holdings summed"); eq(L.Holdings(inv, 1), 0, "holdings none"); eq(L.Holdings(nil, 1), 0, "holdings nil")
+local count, recent = L.SalesSummary({ c = 2, m = 3, last = now - 86400 }, now)
+eq(count, 3, "sales count is the larger"); eq(recent, true, "sales recent")
+count, recent = L.SalesSummary({ c = 1, last = now - 30 * 86400 }, now)
+eq(recent, false, "old sale not recent")
+eq(L.SalesSummary(nil, now), 0, "no sales")
+local pattern = L.Pattern("A buyer has been found for your auction of %s.")
+eq(("A buyer has been found for your auction of Mithril Bar."):match(pattern), "Mithril Bar", "sold line parsed")
+eq(("Something else."):match(pattern), nil, "other line ignored")
+eq(L.Pattern(nil), nil, "pattern nil")
+eq(L.MailKey("Mithril Bar", "Buyer", 1400, 29.6), "Mithril Bar|Buyer|1400|30", "mail key")
+eq(L.NpcID("Creature-0-4234-1-123-3344-000A1B2C3D"), 3344, "npc id")
+eq(L.NpcID("Player-1234-0005ABCD"), nil, "player guid is not an npc")
+eq(L.NpcID(nil), nil, "npc id nil")
+local merchant = { items = { [7995] = { cost = 3500, stack = 1, limited = 1 }, [4291] = { cost = 400, stack = 1 } } }
+local list = L.MerchantItems(merchant, function(id)
+  if id == 7995 then return { ah = 30000, sells = "slow", sellPrice = 875 } end
+  return { ah = 5000, sells = "fast" }
+end, function(id) return id == 7995 and "Plans" or "Thread" end)
+eq(#list, 2, "merchant items listed"); eq(list[1].name, "Plans", "merchant items sorted by name")
+eq(list[1].stock, 1, "limited stock kept"); eq(list[2].stock, nil, "unlimited stock nil")
+eq(L.VendorMark(list).items, 2, "saved merchant marks")
+eq(L.SessionGain(1000, 1500), 500, "session gain"); eq(L.SessionGain(nil, 1), nil, "session gain nil")
+local page, p, pages = L.Page({ 1, 2, 3, 4, 5 }, 2, 2)
+eq(#page, 2, "page rows"); eq(page[1], 3, "page content"); eq(pages, 3, "page count")
+page, p = L.Page({ 1, 2 }, 9, 8)
+eq(p, 1, "page clamped"); eq(#page, 2, "page clamped rows")
+
+if fails == 0 then print("ok") else print(fails .. " failures"); os.exit(1) end

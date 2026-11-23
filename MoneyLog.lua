@@ -1,0 +1,329 @@
+-- Money ledger, pure (no WoW API): daily buckets per category, periods,
+-- the attribution of a gold change to its context, flips. Tested in tests\.
+TenMinuteGoblin = TenMinuteGoblin or {}
+local M = {}
+TenMinuteGoblin.MoneyLog = M
+
+M.DAY = 86400
+M.KEEP_DAYS = 90 -- daily buckets this long, then weekly
+
+M.IN = { "ah", "vendor", "loot", "quest", "mail", "other" }
+M.OUT = { "ahbuy", "deposit", "depositlost", "vendor", "repair", "flight", "training", "postage", "other" }
+M.LABELS = {
+  ah = "AH", ahbuy = "AH buys", deposit = "Deposits", depositlost = "Deposits lost", vendor = "Vendor", repair = "Repairs",
+  flight = "Flights", training = "Training", postage = "Postage", loot = "Loot", quest = "Quests",
+  mail = "Mail", other = "Other",
+}
+M.PERIODS = { "today", "week", "month", "all" }
+M.PERIOD_LABELS = { today = "Today", week = "Week", month = "Month", all = "All" }
+M.PERIOD_DAYS = { today = 1, week = 7, month = 30 }
+
+function M.Day(t)
+  return math.floor((t or 0) / M.DAY)
+end
+
+function M.Week(day)
+  return math.floor(day / 7)
+end
+
+function M.Fresh(store)
+  if type(store) ~= "table" then store = {} end
+  if type(store.days) ~= "table" then store.days = {} end
+  if type(store.weeks) ~= "table" then store.weeks = {} end
+  if type(store.flips) ~= "table" then store.flips = {} end
+  return store
+end
+
+local function key(dir, cat)
+  return dir .. ":" .. cat
+end
+
+-- One gold change: dir "in" | "out", amount positive copper.
+function M.Record(store, day, dir, cat, amount)
+  if type(amount) ~= "number" or amount <= 0 or (dir ~= "in" and dir ~= "out") then
+    return false
+  end
+  store = M.Fresh(store)
+  local bucket = store.days[day]
+  if type(bucket) ~= "table" then
+    bucket = {}
+    store.days[day] = bucket
+  end
+  local k = key(dir, cat or "other")
+  bucket[k] = (bucket[k] or 0) + math.floor(amount)
+  return true
+end
+
+-- Days older than KEEP_DAYS fold into their week.
+function M.Compact(store, today)
+  store = M.Fresh(store)
+  local cutoff = today - M.KEEP_DAYS
+  for day, bucket in pairs(store.days) do
+    if type(day) == "number" and day < cutoff then
+      local w = M.Week(day)
+      local week = store.weeks[w]
+      if type(week) ~= "table" then
+        week = {}
+        store.weeks[w] = week
+      end
+      for k, v in pairs(bucket) do
+        week[k] = (week[k] or 0) + v
+      end
+      store.days[day] = nil
+    end
+  end
+  return store
+end
+
+-- First day of a period, nil for all.
+function M.From(period, today)
+  local days = M.PERIOD_DAYS[period]
+  if not days then
+    return nil
+  end
+  return today - days + 1
+end
+
+local function add(sum, bucket, dayNet)
+  local net = 0
+  for k, v in pairs(bucket) do
+    sum.cats[k] = (sum.cats[k] or 0) + v
+    if k:sub(1, 3) == "in:" then
+      sum.inTotal = sum.inTotal + v
+      net = net + v
+    else
+      sum.outTotal = sum.outTotal + v
+      net = net - v
+    end
+  end
+  return net
+end
+
+-- Totals from fromDay (nil = everything) to today.
+-- Returns { inTotal, outTotal, net, cats = { ["in:ah"] = c, ... }, perDay = { [day] = net } }.
+function M.Sum(store, fromDay, today)
+  store = M.Fresh(store)
+  local sum = { inTotal = 0, outTotal = 0, net = 0, cats = {}, perDay = {} }
+  for day, bucket in pairs(store.days) do
+    if type(day) == "number" and (fromDay == nil or day >= fromDay) and (today == nil or day <= today) then
+      sum.perDay[day] = add(sum, bucket)
+    end
+  end
+  if fromDay == nil then
+    for _, bucket in pairs(store.weeks) do
+      add(sum, bucket)
+    end
+  end
+  sum.net = sum.inTotal - sum.outTotal
+  return sum
+end
+
+-- Rows for the page: { { cat, label, amount }, ... } for one direction,
+-- zero rows skipped, biggest first.
+function M.Rows(sum, dir)
+  local rows = {}
+  for _, cat in ipairs(dir == "in" and M.IN or M.OUT) do
+    local amount = sum.cats[key(dir, cat)] or 0
+    if amount > 0 then
+      table.insert(rows, { cat = cat, label = M.LABELS[cat], amount = amount })
+    end
+  end
+  table.sort(rows, function(a, b)
+    if a.amount ~= b.amount then return a.amount > b.amount end
+    return a.label < b.label
+  end)
+  return rows
+end
+
+-- Net per day for the last n days, oldest first (zeros where nothing happened).
+function M.Bars(sum, today, n)
+  local bars = {}
+  for day = today - n + 1, today do
+    table.insert(bars, sum.perDay[day] or 0)
+  end
+  return bars
+end
+
+-- Copper per hour; nil under a minute.
+function M.PerHour(net, seconds)
+  if type(net) ~= "number" or type(seconds) ~= "number" or seconds < 60 then
+    return nil
+  end
+  return net * 3600 / seconds
+end
+
+---------------------------------------------------------------------------
+-- Attribution
+---------------------------------------------------------------------------
+
+-- delta: the money change. ctx (all optional booleans unless noted):
+--   loot (copper parsed from the loot line), quest, mail, mailAuction,
+--   merchant, ah, ahEvent ("buy" | "post"), repair (copper), taxi, trainer,
+--   postage.
+-- Returns dir, cat.
+function M.Classify(delta, ctx)
+  ctx = ctx or {}
+  if type(delta) ~= "number" or delta == 0 then
+    return nil
+  end
+  if delta > 0 then
+    if ctx.loot then return "in", "loot" end
+    if ctx.quest then return "in", "quest" end
+    if ctx.mail then return "in", ctx.mailAuction and "ah" or "mail" end
+    if ctx.merchant then return "in", "vendor" end
+    if ctx.ah then return "in", "ah" end
+    return "in", "other"
+  end
+  if ctx.repair then return "out", "repair" end
+  if ctx.taxi then return "out", "flight" end
+  if ctx.trainer then return "out", "training" end
+  if ctx.postage then return "out", "postage" end
+  if ctx.merchant then return "out", "vendor" end
+  if ctx.ah then return "out", (ctx.ahEvent == "post") and "deposit" or "ahbuy" end
+  return "out", "other"
+end
+
+-- "You loot 12 Silver, 5 Copper" -> 1205. words = { gold, silver, copper }
+-- (the client's GOLD_AMOUNT style words without the %d).
+function M.ParseMoney(text, words)
+  if type(text) ~= "string" then
+    return nil
+  end
+  words = words or { gold = "Gold", silver = "Silver", copper = "Copper" }
+  local total, found = 0, false
+  for amount, unit in text:gmatch("(%d+)%s+(%a+)") do
+    unit = unit:lower()
+    if unit == words.gold:lower() then total = total + tonumber(amount) * 10000; found = true
+    elseif unit == words.silver:lower() then total = total + tonumber(amount) * 100; found = true
+    elseif unit == words.copper:lower() then total = total + tonumber(amount); found = true
+    end
+  end
+  return found and total or nil
+end
+
+---------------------------------------------------------------------------
+-- Flips: items bought through Deals, then sold
+---------------------------------------------------------------------------
+
+function M.FlipBought(flips, itemID, copper)
+  if type(itemID) ~= "number" or type(copper) ~= "number" or copper <= 0 then
+    return
+  end
+  local f = flips[itemID]
+  if type(f) ~= "table" then
+    f = { bought = 0, sold = 0, buys = 0, sales = 0 }
+    flips[itemID] = f
+  end
+  f.bought = f.bought + copper
+  f.buys = f.buys + 1
+end
+
+-- A sale of an item that was bought as a flip counts toward it; others are ignored.
+function M.FlipSold(flips, itemID, copper)
+  local f = type(itemID) == "number" and flips[itemID]
+  if type(f) ~= "table" or type(copper) ~= "number" or copper <= 0 then
+    return false
+  end
+  f.sold = f.sold + copper
+  f.sales = f.sales + 1
+  return true
+end
+
+-- Returns sold - bought, bought, sold.
+function M.FlipTotal(flips)
+  local bought, sold = 0, 0
+  for _, f in pairs(flips or {}) do
+    bought = bought + (f.bought or 0)
+    sold = sold + (f.sold or 0)
+  end
+  return sold - bought, bought, sold
+end
+
+---------------------------------------------------------------------------
+-- Posts: every auction posted, and what became of it
+---------------------------------------------------------------------------
+-- post = { id = auctionID, item, key ("gr:" for greens), qty, stack, unit,
+--          bid, buyout, dur (hours), dep (deposit, est = true when
+--          estimated), t (posted), state = nil | "sold" | "expired" |
+--          "cancelled", e (ended), got (copper) }
+M.POST_DAYS = 90
+
+function M.PostRecord(posts, post)
+  if type(posts) ~= "table" or type(post) ~= "table" or type(post.item) ~= "number" then
+    return nil
+  end
+  if post.id then
+    for _, p in ipairs(posts) do
+      if p.id == post.id then return p end
+    end
+  end
+  table.insert(posts, post)
+  return post
+end
+
+-- The oldest open post of an item (nearest unit price when given) gets the
+-- outcome. Returns the post or nil.
+function M.PostMatch(posts, itemID, state, now, extra)
+  local best
+  for _, p in ipairs(posts or {}) do
+    if p.item == itemID and p.state == nil then
+      if best == nil or (extra and extra.unit and p.unit and math.abs(p.unit - extra.unit) < math.abs((best.unit or 0) - extra.unit))
+          or (not (extra and extra.unit) and (p.t or 0) < (best.t or 0)) then
+        best = p
+      end
+    end
+  end
+  if best then
+    best.state = state
+    best.e = now
+    for k, v in pairs(extra or {}) do best[k] = v end
+  end
+  return best
+end
+
+function M.PostsPrune(posts, now, days)
+  local cutoff = now - (days or M.POST_DAYS) * M.DAY
+  for i = #posts, 1, -1 do
+    local p = posts[i]
+    if (p.e or p.t or 0) < cutoff then table.remove(posts, i) end
+  end
+  return posts
+end
+
+-- { posted, sold, expired, cancelled, open, rate (sold / decided), bestDur (hours) }
+function M.PostStats(posts)
+  local s = { posted = 0, sold = 0, expired = 0, cancelled = 0, open = 0, byDur = {} }
+  for _, p in ipairs(posts or {}) do
+    s.posted = s.posted + 1
+    if p.state == "sold" then s.sold = s.sold + 1
+    elseif p.state == "expired" then s.expired = s.expired + 1
+    elseif p.state == "cancelled" then s.cancelled = s.cancelled + 1
+    else s.open = s.open + 1 end
+    if p.dur and (p.state == "sold" or p.state == "expired") then
+      local d = s.byDur[p.dur] or { sold = 0, n = 0 }
+      d.n = d.n + 1
+      if p.state == "sold" then d.sold = d.sold + 1 end
+      s.byDur[p.dur] = d
+    end
+  end
+  local decided = s.sold + s.expired
+  s.rate = decided > 0 and s.sold / decided or nil
+  local bestRate
+  for dur, d in pairs(s.byDur) do
+    local rate = d.sold / d.n
+    if d.n >= 3 and (bestRate == nil or rate > bestRate) then s.bestDur, bestRate = dur, rate end
+  end
+  return s
+end
+
+-- Hours left -> the duration it was posted with (2 / 8 / 24 on this client).
+function M.DurationFrom(secondsLeft, durations)
+  durations = durations or { 2, 8, 24 }
+  local hours = (tonumber(secondsLeft) or 0) / 3600
+  for _, d in ipairs(durations) do
+    if hours <= d then return d end
+  end
+  return durations[#durations]
+end
+
+return M
