@@ -155,4 +155,50 @@ eq(hit.unit, 1500, "nearest price matched"); eq(at, 2, "its index")
 eq(M.PendingMatch(pending, 7966, 1, 600), nil, "already given an id")
 eq(M.PendingMatch(pending, 3860, 5, 1400), nil, "quantity must match")
 
+-- The sale price is the bid (Blizzard's mail: received = bid + deposit - consignment)
+local won = M.SaleFromInvoice(20000, 28000, 300, 1000, 1)
+eq(won.gross, 20000, "bid-won sale uses the bid"); eq(won.moneyIn, 19300, "money the bid-won mail pays")
+eq(M.SaleFromInvoice(20000, 28000, 300, 1000, 1, 19300).moneyIn, 19300, "header money agrees")
+eq(M.SaleFromInvoice(0, 28000, 300, 1400, 20).gross, 28000, "buyout when no bid")
+eq(M.BuyFromInvoice(20000, 28000, 1).cost, 20000, "bid-won buy cost is the bid")
+-- Unrecord
+local us = M.Fresh(nil)
+M.Record(us, 50, "in", "ah", 700)
+eq(M.Unrecord(us, 50, "in", "ah", 300), 300, "unrecord part"); eq(us.days[50]["in:ah"], 400, "bucket reduced")
+eq(M.Unrecord(us, 50, "in", "ah", 900), 400, "unrecord capped"); eq(us.days[50]["in:ah"], nil, "bucket emptied")
+eq(M.Unrecord(us, 51, "in", "ah", 1), 0, "nothing to unrecord")
+-- Meeting ledgers: an exact figure and its purse delta, in either order
+local ledger = {}
+M.LedgerAdd(ledger, 500, 100)
+M.LedgerAdd(ledger, 300, 102, { day = 7, cat = "ah" })
+local taken, parts = M.LedgerTake(ledger, 600, 103)
+eq(taken, 600, "takes across entries, oldest first"); eq(#parts, 2, "two parts")
+eq(parts[1].amount, 500, "first part"); eq(parts[2].amount, 100, "second part"); eq(parts[2].day, 7, "part carries its fields")
+eq(#ledger, 1, "spent entry gone"); eq(ledger[1].amount, 200, "rest waits")
+eq(M.LedgerTake(ledger, 50, 113), 0, "an entry past the window is dropped"); eq(#ledger, 0, "ledger pruned")
+-- thirty mails over nine seconds: each skip waits for its own money (no blanket reset)
+local total = 0
+for i = 1, 30 do
+  M.LedgerAdd(ledger, 100, i * 0.3)
+  if i >= 2 then total = total + M.LedgerTake(ledger, 100, i * 0.3) end
+end
+total = total + M.LedgerTake(ledger, 100, 9.4)
+eq(total, 3000, "thirty mails all skipped"); eq(#ledger, 0, "nothing left waiting")
+eq(M.LedgerTake(ledger, 0, 1), 0, "zero take"); eq(M.LedgerAdd(ledger, 0, 1), nil, "zero add")
+-- Cancel: the event closed the post; its mail only fills in what came back
+local cp = {}
+M.PostRecord(cp, { id = 1, item = 2589, qty = 20, unit = 10, t = t0 })
+M.PostRecord(cp, { id = 2, item = 2589, qty = 20, unit = 11, t = t0 + 1 })
+cp[1].state, cp[1].e = "cancelled", t0 + 5
+eq(M.CancelMailMatch(cp, 2589, t0 + 9, 20).id, 1, "cancelled mail lands on the cancelled post"); eq(cp[1].back, 20, "units back")
+eq(cp[2].state, nil, "the other post stays open")
+eq(M.CancelMailMatch(cp, 2589, t0 + 20, 20).id, 2, "no cancelled post waiting: the open one is cancelled")
+eq(M.CancelMailMatch(cp, 2589, t0 + 30, 20), nil, "nothing left")
+-- Expiry: the deposit moves from deposits to deposits lost
+local es = M.Fresh(nil)
+M.Record(es, 200, "out", "deposit", 150)
+eq(M.DepositLost(es, 201, 100), 100, "moved"); eq(es.days[200]["out:deposit"], 50, "deposit reduced"); eq(es.days[201]["out:depositlost"], 100, "lost recorded")
+eq(M.DepositLost(es, 201, 100), 50, "only what the ledger held moves"); eq(es.days[201]["out:depositlost"], 150, "lost summed")
+eq(M.Sum(es, nil, 201).outTotal, 150, "nothing spent twice")
+
 if fails == 0 then print("ok") else print(fails .. " failures"); os.exit(1) end

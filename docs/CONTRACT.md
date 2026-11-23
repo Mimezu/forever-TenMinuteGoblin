@@ -51,8 +51,9 @@ TenMinuteGoblinDB = {
           state = nil | "sold" | "expired" | "cancelled", e = ended,
           got = gross copper, net = gross - the house's cut, back = qty returned },
       },
-      -- Sold / expired / cancelled are read when the mail is consumed (CLOSE_INBOX_ITEM) or
-      -- from AUCTION_CANCELED; never from an owned-list diff.
+      -- Sold / expired are read when the mail is consumed (CLOSE_INBOX_ITEM; the mail is read
+      -- again at the take call, since the indices shift once it is gone). AUCTION_CANCELED
+      -- closes a post; its "Auction cancelled" mail only fills in `back`. Never an owned-list diff.
     },
   },
 
@@ -88,10 +89,13 @@ TenMinuteGoblinDB = {
 Day number = `floor(time / 86400)` (UTC); week = `floor(day / 7)`.
 Categories, in: `ah vendor loot quest mail other`; out: `ahbuy deposit depositlost vendor
 repair flight training postage other`.
-Exact figures: a sale's `in:ah` is the invoice's net (bid/buyout minus consignment); its deposit
-refund is taken off `out:deposit` (newest days first), never income; `in:quest` is
-QUEST_TURNED_IN's money. The purse delta skips income already written this way. `money.flips`
-bought = buyer invoices and merchant purchases of items worth reselling; sold = seller invoices.
+Exact figures: a sale's `in:ah` is the invoice's net (bid minus consignment; the bid is the sale
+price, a buyout being a bid at the buyout); its deposit refund is taken off `out:deposit` (newest
+days first), never income; `in:quest` is QUEST_TURNED_IN's money. An exact figure and its purse
+delta meet in either order (within 10 s): the delta is skipped, or, settled first, taken back out.
+An expiry moves the post's deposit from `out:deposit` to `out:depositlost` (nothing is spent twice).
+`money.flips` bought = buyer invoices and merchant purchases of items worth reselling; sold = seller
+invoices.
 
 ## Read: `TenMinuteGoblinData` (generated addon, optional)
 

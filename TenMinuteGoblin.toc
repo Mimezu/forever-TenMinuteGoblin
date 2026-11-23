@@ -2,7 +2,7 @@
 ## Title: Ten Minute Goblin
 ## Notes: Deals, vendor flips, the Smith Ledger and a sell word on every item
 ## Author: Mimezu
-## Version: 0.3.0
+## Version: 0.3.1
 ## Dependencies: Auctionator
 ## OptionalDeps: TenMinuteGoblinData, TradeSkillMaster, ForeverNames
 ## SavedVariables: TenMinuteGoblinDB

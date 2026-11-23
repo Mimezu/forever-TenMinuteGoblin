@@ -12,6 +12,8 @@ local me    -- db.chars[myKey] (this character)
 local myKey
 local session = { start = 0, money = 0, loginTime = 0 }
 G.session = session
+-- What is open and what just happened: the money attribution's context.
+local ctx = { ah = false, merchant = false, mail = false, trainer = false }
 
 local function Safe(fn, ...)
   if type(fn) ~= "function" then return nil end
@@ -416,6 +418,8 @@ end
 -- C_AuctionHouse.PostItem(location, duration, quantity, bid, buyout) and
 -- PostCommodity(location, duration, quantity, unitPrice), observed only.
 local function OnPost(location, index, qty, a, b, commodity)
+  -- the deposit leaves the purse next: a post, whatever lands first
+  ctx.ahEvent, ctx.ahEventAt = "post", GetTime()
   qty = tonumber(qty) or 1
   local itemID = C_Item and C_Item.GetItemID and Safe(C_Item.GetItemID, location)
   local link = C_Item and C_Item.GetItemLink and Safe(C_Item.GetItemLink, location)
@@ -631,10 +635,15 @@ local function OnSystemMessage(text)
 end
 
 -- The inbox, cached by index at MAIL_INBOX_UPDATE (header, invoice, first
--- item), skipping mails still loading. A mail is counted once: when it is
--- consumed (CLOSE_INBOX_ITEM). No dedupe keys.
+-- item), skipping mails still loading, and read again the moment a take is
+-- asked for (`taking`: the indices shift once it is gone). A mail is counted
+-- once: when it is consumed (CLOSE_INBOX_ITEM). No dedupe keys.
 local mailCache = {}
-local skipIn = 0 -- income already recorded exactly (mail, quests): the purse delta skips it
+local taking -- { index, mail }: the mail a hooked take was called on
+-- Exact incomes (auction mails, quest rewards) and their purse deltas meet
+-- in either order: whichever comes first waits in its ledger (MoneyLog).
+local skips = {}   -- exact income written; its purse delta is skipped
+local settled = {} -- purse delta written at the mailbox; its exact figure replaces it
 local function Invoice(index)
   local r = { pcall(GetInboxInvoiceInfo, index) }
   if not r[1] then return nil end
@@ -642,33 +651,49 @@ local function Invoice(index)
   return r[2], r[3], r[4], r[5], r[6], r[7], r[8], r[12]
 end
 
+-- One mail as the ledger reads it, nil while it is still loading.
+local function ReadMail(i)
+  local _, _, sender, subject, money = Safe(GetInboxHeaderInfo, i)
+  if type(subject) ~= "string" or subject == (RETRIEVING_DATA or "Retrieving data") then return nil end
+  local invoiceType, itemName, player, bid, buyout, deposit, consignment, count = Invoice(i)
+  local _, itemID, _, itemCount = Safe(GetInboxItem, i, 1)
+  return { sender = sender, subject = subject, money = money, invoiceType = invoiceType, itemName = itemName,
+    player = player, bid = bid, buyout = buyout, deposit = deposit, consignment = consignment, count = count,
+    itemID = itemID, itemCount = itemCount }
+end
+
 function G.CacheInbox()
   mailCache = {}
   for i = 1, (Safe(GetInboxNumItems) or 0) do
-    local _, _, sender, subject, money = Safe(GetInboxHeaderInfo, i)
-    if type(subject) == "string" and subject ~= (RETRIEVING_DATA or "Retrieving data") then
-      local invoiceType, itemName, player, bid, buyout, deposit, consignment, count = Invoice(i)
-      local _, itemID, _, itemCount = Safe(GetInboxItem, i, 1)
-      mailCache[i] = { sender = sender, subject = subject, money = money, invoiceType = invoiceType, itemName = itemName,
-        player = player, bid = bid, buyout = buyout, deposit = deposit, consignment = consignment, count = count,
-        itemID = itemID, itemCount = itemCount }
-    end
+    mailCache[i] = ReadMail(i)
   end
+end
+
+-- TakeInboxMoney / TakeInboxItem / AutoLootMailItem(index): the mail as it
+-- is now, before the take shifts the inbox.
+local function OnTake(index)
+  index = tonumber(index)
+  if not index then return end
+  local m = ReadMail(index) or mailCache[index]
+  if m then taking = { index = index, mail = m } end
 end
 
 -- One consumed mail: a sale, a purchase, an expiry or a cancel.
 local function ConsumeMail(m)
   local now = Now()
   if m.invoiceType == "seller" and m.itemName then
-    local sale = M.SaleFromInvoice(m.bid, m.buyout, m.deposit, m.consignment, m.count)
+    local sale = M.SaleFromInvoice(m.bid, m.buyout, m.deposit, m.consignment, m.count, m.money)
     local itemID = m.itemID or ResolveName(m.itemName)
-    if sale.gross > 0 then
+    if sale.moneyIn > 0 then
+      local store, day = G.MoneyStore(), M.Day(now)
+      -- its purse delta, when it settled first, comes back out
+      local taken, parts = M.LedgerTake(settled, sale.moneyIn, GetTime())
+      for _, part in ipairs(parts) do M.Unrecord(store, part.day, "in", part.cat, part.amount) end
       -- exact income: the net, the deposit back off the deposits spent
-      local store = G.MoneyStore()
-      M.Record(store, M.Day(now), "in", "ah", sale.net)
-      M.Refund(store, M.Day(now), "deposit", sale.refund)
-      skipIn = skipIn + sale.moneyIn
-      C_Timer.After(5, function() skipIn = 0 end)
+      M.Record(store, day, "in", "ah", sale.net)
+      local left = M.Refund(store, day, "deposit", sale.refund)
+      if left > 0 then M.Record(store, day, "in", "ah", left) end -- a deposit the ledger never saw spent
+      if sale.moneyIn > taken then M.LedgerAdd(skips, sale.moneyIn - taken, GetTime()) end
       G.Changed("money")
     end
     if itemID then
@@ -692,7 +717,8 @@ local function ConsumeMail(m)
       local itemID = m.itemID or ResolveName(name)
       local post = itemID and M.PostMatch(me.posts, itemID, "expired", now, { back = m.itemCount })
       if post and type(post.dep) == "number" and post.dep > 0 then
-        M.Record(G.MoneyStore(), M.Day(now), "out", "depositlost", post.dep)
+        -- the deposit was spent at the post; it moves from deposits to deposits lost
+        M.DepositLost(G.MoneyStore(), M.Day(now), post.dep)
         G.Changed("money")
       end
       return true
@@ -700,7 +726,7 @@ local function ConsumeMail(m)
     local cancelledName = removedPattern and m.subject:match(removedPattern)
     if cancelledName then
       local itemID = m.itemID or ResolveName(cancelledName)
-      if itemID then M.PostMatch(me.posts, itemID, "cancelled", now, { back = m.itemCount }) end
+      if itemID then M.CancelMailMatch(me.posts, itemID, now, m.itemCount) end
       return true
     end
   end
@@ -708,7 +734,8 @@ local function ConsumeMail(m)
 end
 
 function G.MailClosed(index)
-  local m = mailCache[index]
+  local m = (taking and taking.index == index) and taking.mail or mailCache[index]
+  taking = nil
   mailCache = {} -- indices shift; the next MAIL_INBOX_UPDATE refills
   if m and ConsumeMail(m) then G.Changed("sales") end
 end
@@ -719,7 +746,7 @@ function G.LinkBuy(itemID, cost, qty)
   M.FlipBought(db.money.flips, itemID, cost)
   local newest, newestT
   for callId, o in pairs(db.calls) do
-    if type(o) == "table" and o.state == "done" and o.id == itemID and o.from == nil and type(o.paid) == "number" then
+    if type(o) == "table" and o.state == "done" and o.id == itemID and o.from == nil and not o.sold and type(o.paid) == "number" then
       local t = o.done or o.t or 0
       if newestT == nil or t > newestT then newest, newestT = o, t end
     end
@@ -1250,7 +1277,6 @@ end
 -- Money: every change attributed to its context (per character)
 ---------------------------------------------------------------------------
 
-local ctx = { ah = false, merchant = false, mail = false, trainer = false }
 local pendingMoney
 
 function G.MoneyStore(key)
@@ -1294,15 +1320,19 @@ local function SettleMoney()
   if not pending then return end
   local delta = pending.delta
   -- income already written exactly (a consumed auction mail, a quest reward)
-  if delta > 0 and skipIn > 0 then
-    local skip = math.min(delta, skipIn)
-    skipIn = skipIn - skip
-    delta = delta - skip
+  if delta > 0 then
+    local taken = M.LedgerTake(skips, delta, GetTime())
+    delta = delta - taken
   end
   if delta ~= 0 then
     local dir, cat = M.Classify(delta, Context())
     if dir then
-      M.Record(G.MoneyStore(), M.Day(Now()), dir, cat, math.abs(delta))
+      local day = M.Day(Now())
+      M.Record(G.MoneyStore(), day, dir, cat, math.abs(delta))
+      if dir == "in" and ctx.mail and ctx.mailAuction then
+        -- an auction mail's money, settled before its mail was consumed
+        M.LedgerAdd(settled, delta, GetTime(), { day = day, cat = cat })
+      end
       if cat == "ahbuy" and active then G.CheckBuyCalls() end
       G.Changed("money")
     end
@@ -1331,7 +1361,8 @@ end
 local function HookMoneySources()
   -- repair: the cost before, confirmed by the drop after (UPDATE_INVENTORY_DURABILITY)
   if type(RepairAllItems) == "function" then
-    hooksecurefunc("RepairAllItems", function()
+    hooksecurefunc("RepairAllItems", function(guildRepair)
+      if guildRepair then return end -- the guild bank pays
       local cost = Safe(GetRepairAllCost)
       if type(cost) == "number" and cost > 0 and cost <= GetMoney() then
         ctx.repair, ctx.repairAt = cost, GetTime()
@@ -1349,11 +1380,14 @@ local function HookMoneySources()
     end)
   end
   if type(SendMail) == "function" then hooksecurefunc("SendMail", function() ctx.postageAt = GetTime() end) end
+  -- a take: the mail is read now (OnTake), and money from a seller invoice is known as such
   local function MailMoney(index)
+    OnTake(index)
     ctx.mailAuction = Safe(GetInboxInvoiceInfo, index) == "seller"
   end
   if type(TakeInboxMoney) == "function" then hooksecurefunc("TakeInboxMoney", MailMoney) end
   if type(AutoLootMailItem) == "function" then hooksecurefunc("AutoLootMailItem", MailMoney) end
+  if type(TakeInboxItem) == "function" then hooksecurefunc("TakeInboxItem", OnTake) end
   -- vendor purchases: the flips' cost basis when the item is worth reselling
   if type(BuyMerchantItem) == "function" then
     hooksecurefunc("BuyMerchantItem", function(index, quantity)
@@ -1505,7 +1539,7 @@ function handlers.SKILL_LINES_CHANGED() C_Timer.After(1, G.SnapshotCharacter) en
 function handlers.ZONE_CHANGED_NEW_AREA() C_Timer.After(1, G.SnapshotCharacter) end
 
 function handlers.MAIL_SHOW() ctx.mail = true end
-function handlers.MAIL_CLOSED() ctx.mail = false; mailCache = {} end
+function handlers.MAIL_CLOSED() ctx.mail = false; mailCache = {}; taking = nil end
 function handlers.MAIL_INBOX_UPDATE()
   G.SnapshotMailItems()
   G.CacheInbox()
@@ -1577,8 +1611,7 @@ function handlers.QUEST_TURNED_IN(_, _, money)
   -- the reward is exact; the purse delta skips it
   if type(money) == "number" and money > 0 then
     M.Record(G.MoneyStore(), M.Day(Now()), "in", "quest", money)
-    skipIn = skipIn + money
-    C_Timer.After(5, function() skipIn = 0 end)
+    M.LedgerAdd(skips, money, GetTime())
     G.Changed("money")
   else
     ctx.quest = GetTime()

@@ -281,6 +281,30 @@ function M.PostMatch(posts, itemID, state, now, extra)
   return best
 end
 
+-- The cancelled mail of an auction AUCTION_CANCELED already closed: that
+-- post (cancelled, nothing back yet) gets its units back. Only when no such
+-- post exists (the event was missed) does an open post get cancelled.
+function M.CancelMailMatch(posts, itemID, now, qty)
+  for _, p in ipairs(posts or {}) do
+    if p.item == itemID and p.state == "cancelled" and p.back == nil then
+      p.back = qty
+      return p
+    end
+  end
+  return M.PostMatch(posts, itemID, "cancelled", now, { back = qty })
+end
+
+-- An expiry: the deposit, spent when posted, is lost. What the ledger holds
+-- under deposits moves to deposits lost (nothing is spent twice). Returns
+-- the amount moved.
+function M.DepositLost(store, today, amount)
+  if type(amount) ~= "number" or amount <= 0 then return 0 end
+  local left = M.Refund(store, today, "deposit", amount)
+  local moved = amount - left
+  if moved > 0 then M.Record(store, today, "out", "depositlost", moved) end
+  return moved
+end
+
 function M.PostsPrune(posts, now, days)
   local cutoff = now - (days or M.POST_DAYS) * M.DAY
   for i = #posts, 1, -1 do
@@ -316,26 +340,86 @@ function M.PostStats(posts)
   return s
 end
 
--- A seller invoice (GetInboxInvoiceInfo: bid, buyout, deposit refunded,
+-- A seller invoice (GetInboxInvoiceInfo: bid = the sale price as Blizzard's
+-- mail shows it, buyout = the price it was listed at, deposit refunded,
 -- consignment = the house's cut, count sold) -> what came in.
 -- gross = the sale; net = gross - cut (income); refund = the deposit back;
--- moneyIn = what the mail pays out; unit = gross per unit.
-function M.SaleFromInvoice(bid, buyout, deposit, consignment, count)
-  local gross = (type(buyout) == "number" and buyout > 0) and buyout or (type(bid) == "number" and bid or 0)
+-- moneyIn = what the mail pays out (the header's money when given: bid +
+-- deposit - consignment); unit = gross per unit.
+function M.SaleFromInvoice(bid, buyout, deposit, consignment, count, money)
+  local gross = (type(bid) == "number" and bid > 0) and bid or ((type(buyout) == "number" and buyout > 0) and buyout or 0)
   local cut = type(consignment) == "number" and consignment or 0
   local refund = type(deposit) == "number" and deposit or 0
   count = (type(count) == "number" and count > 0) and count or 1
+  local moneyIn = (type(money) == "number" and money > 0) and money or math.max(0, gross + refund - cut)
   return {
     gross = gross, cut = cut, net = math.max(0, gross - cut), refund = refund,
-    moneyIn = gross + refund - cut, count = count, unit = math.floor(gross / count),
+    moneyIn = moneyIn, count = count, unit = math.floor(gross / count),
   }
 end
 
--- A buyer invoice: what was paid, per unit.
+-- A buyer invoice: what was paid (bid: a buyout is a bid at the buyout), per unit.
 function M.BuyFromInvoice(bid, buyout, count)
-  local cost = (type(buyout) == "number" and buyout > 0) and buyout or (type(bid) == "number" and bid or 0)
+  local cost = (type(bid) == "number" and bid > 0) and bid or ((type(buyout) == "number" and buyout > 0) and buyout or 0)
   count = (type(count) == "number" and count > 0) and count or 1
   return { cost = cost, count = count, unit = math.floor(cost / count) }
+end
+
+-- Takes an amount back out of a bucket (a purse delta written before its
+-- exact figure arrived). Returns what was removed.
+function M.Unrecord(store, day, dir, cat, amount)
+  if type(amount) ~= "number" or amount <= 0 then return 0 end
+  store = M.Fresh(store)
+  local bucket = store.days[day]
+  local k = key(dir, cat or "other")
+  if type(bucket) ~= "table" or (bucket[k] or 0) <= 0 then return 0 end
+  local take = math.min(amount, bucket[k])
+  bucket[k] = bucket[k] - take
+  if bucket[k] <= 0 then bucket[k] = nil end
+  return take
+end
+
+---------------------------------------------------------------------------
+-- Meeting ledgers: an exact figure and its purse delta arrive in either
+-- order, seconds apart. Whichever comes first waits here for the other.
+---------------------------------------------------------------------------
+-- ledger = list of { amount, t, ... }; entries older than the window are
+-- dropped on the next take (a counterpart that never came).
+M.MEET_WINDOW = 10
+
+function M.LedgerAdd(ledger, amount, now, extra)
+  if type(ledger) ~= "table" or type(amount) ~= "number" or amount <= 0 then return nil end
+  local entry = { amount = amount, t = now or 0 }
+  for k, v in pairs(extra or {}) do entry[k] = v end
+  table.insert(ledger, entry)
+  return entry
+end
+
+-- Takes up to `amount` from the live entries, oldest first. Returns the
+-- amount taken and the parts: { { amount = taken from it, ...its fields } }.
+function M.LedgerTake(ledger, amount, now, window)
+  local taken, parts = 0, {}
+  if type(ledger) ~= "table" or type(amount) ~= "number" or amount <= 0 then return 0, parts end
+  window = window or M.MEET_WINDOW
+  local i = 1
+  while i <= #ledger do
+    local e = ledger[i]
+    if now ~= nil and (now - (e.t or 0)) > window then
+      table.remove(ledger, i)
+    else
+      local left = amount - taken
+      if left > 0 and e.amount > 0 then
+        local take = math.min(left, e.amount)
+        local part = { amount = take }
+        for k, v in pairs(e) do if k ~= "amount" and k ~= "t" then part[k] = v end end
+        table.insert(parts, part)
+        taken = taken + take
+        e.amount = e.amount - take
+      end
+      if e.amount <= 0 then table.remove(ledger, i) else i = i + 1 end
+    end
+  end
+  return taken, parts
 end
 
 -- A refund of something spent (a deposit back): taken off the newest "out"
