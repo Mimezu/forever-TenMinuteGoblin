@@ -429,9 +429,9 @@ function UI.TodayView(page)
   for _, v in ipairs(G.VisitList()) do if not v.done then visits = visits + 1 end end
   if visits > 0 then table.insert(rows, Section("Visit", visits, function() UI.Select("vendor") end, "Vendors worth a trip")) end
   local empty = P.Source() and "Nothing to do" or "Scan first"
-  local plan = G.Mode() == 3 and L.PlanText(data and data.advice) or nil
+  local plan = L.PlanText(data and data.advice, G.Mode())
   if plan then table.insert(rows, 1, { name = plan, section = true, icon = ICONS .. "INV_Misc_Map_01" }) end
-  return { title = (L.CallsBrief(mine, L.Plan(data and data.advice), G.Mode()) or "Today") .. "  \194\183  " .. Right(), rows = rows, empty = empty,
+  return { title = (L.CallsBrief(mine, L.Plan(data and data.advice, G.Mode()), G.Mode()) or "Today") .. "  \194\183  " .. Right(), rows = rows, empty = empty,
     action = not P.Source() and { label = "Scan", fn = G.StartScan } or nil }
 end
 
@@ -872,9 +872,8 @@ function UI.Tracker(afterCelebration)
   end
   local mine = G.Calls()
   local data = P.Data()
-  local plan = L.Plan(data and data.advice)
+  local plan = L.Plan(data and data.advice, G.Mode())
   local open, nPlan = L.PlanOrder(mine, plan)
-  if G.Mode() ~= 3 then nPlan = 0 end
   local known = tracker.known
   local brief = L.CallsBrief(mine, plan, G.Mode())
   tracker.header.label:SetText(brief and ("Goblin \194\183 " .. brief) or ("Goblin \194\183 " .. #open .. " open"))
@@ -959,7 +958,7 @@ function UI.Briefing()
   local data = P.Data()
   if not data then return end
   local mine = G.Calls()
-  local brief = L.CallsBrief(mine, L.Plan(data.advice), G.Mode())
+  local brief = L.CallsBrief(mine, L.Plan(data.advice, G.Mode()), G.Mode())
   local notes = L.Notes(data.advice)
   if not brief and #notes == 0 then return end
   if not toast then

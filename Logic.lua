@@ -653,8 +653,8 @@ function L.CallTag(call)
 end
 
 -- The analyser's plan line for Goblin mode: "Plan · ~1g 20s/h" or nil.
-function L.PlanText(advice)
-  local plan = type(advice) == "table" and advice.plan
+function L.PlanText(advice, mode)
+  local plan = L.Plan(advice, mode)
   if type(plan) ~= "table" then return nil end
   local gph = tonumber(plan.gph or plan.perHour or plan["g/h"])
   if not gph or gph <= 0 then return nil end
@@ -794,11 +794,20 @@ function L.Net(gross)
   return math.floor(gross * L.AH_CUT)
 end
 
--- The analyser's plan: { order = { callId, ... }, mins, gain, gph }. Any
--- field may be missing; sums fall back to the ordered calls.
-function L.Plan(advice)
-  local plan = type(advice) == "table" and advice.plan
-  return type(plan) == "table" and plan or nil
+-- The analyser's plan for a mode: advice.plans[mode] (one per mode, since
+-- the slider changes the mode live), else advice.plan (the Goblin plan: only
+-- in mode 3). { order = { callId, ... }, mins, gain, gph }; any field may be
+-- missing, sums fall back to the ordered calls.
+function L.Plan(advice, mode)
+  if type(advice) ~= "table" then return nil end
+  mode = L.Mode(mode)
+  local plans = advice.plans
+  if type(plans) == "table" then
+    local plan = plans[mode] or plans[tostring(mode)]
+    if type(plan) == "table" then return plan end
+  end
+  if mode == 3 and type(advice.plan) == "table" then return advice.plan end
+  return nil
 end
 
 -- Open calls in the plan's order first, then the rest. Returns the list and
@@ -835,7 +844,7 @@ end
 -- plan: "Plan · ~N min · +Xg · ~Y/h" from the plan (sums over its calls when
 -- it gives none). nil without calls.
 function L.CallsBrief(calls, plan, mode)
-  if L.Mode(mode) == 3 and plan then
+  if plan then
     local ordered, n = L.PlanOrder(calls, plan)
     local minutes, gain = tonumber(plan.mins or plan.minutes), tonumber(plan.gain)
     if minutes == nil or gain == nil then
