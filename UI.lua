@@ -102,6 +102,12 @@ local function NewRow(parent, index)
   row.tick:SetSize(18, 18)
   row.tick:SetPoint("RIGHT", -10, 0)
   row.tick:SetTexture(SMALL.done)
+  -- a section that opens a list says so: a small arrow at its right
+  row.chevron = row:CreateTexture(nil, "OVERLAY")
+  row.chevron:SetSize(14, 14)
+  row.chevron:SetPoint("RIGHT", -12, 0)
+  row.chevron:SetTexture("Interface\\ChatFrame\\ChatFrameExpandArrow")
+  row.chevron:SetAlpha(0.6)
   row:SetScript("OnClick", function(self) if self.model and self.model.onClick then self.model.onClick(self.model) end end)
   row:SetScript("OnEnter", function(self)
     local m = self.model
@@ -135,6 +141,7 @@ local function NewRow(parent, index)
     self.done:SetShown(calls); self.later:SetShown(calls); self.pass:SetShown(calls)
     self.again:SetShown(m.again ~= nil)
     self.tick:SetShown(m.done == true and m.again == nil)
+    self.chevron:SetShown(m.section == true and m.onClick ~= nil and m.b == nil)
     if calls then
       local shift = 8 + 3 * SMALL_SIZE + 2 * 4 + 10 -- past the three buttons
       self.b:ClearAllPoints(); self.b:SetPoint("RIGHT", -shift, 4)
@@ -175,6 +182,7 @@ local function NewPage(def)
   page.right = S.Text(page, "", nil, nil, 300, 11, S.GREY)
   page.right:SetPoint("TOPRIGHT", -12, -8)
   page.right:SetJustifyH("RIGHT")
+  page.right:SetWordWrap(false)
   page.rows = {}
   for i = 1, ROWS do page.rows[i] = NewRow(page, i) end
   page.empty = S.Note(page, 20, -(HEADER + 30), W - 40, 2, 14, S.GREY)
@@ -187,14 +195,19 @@ local function NewPage(def)
   page.more:SetPoint("BOTTOMRIGHT", -10, 4)
   page.prev = S.NewButton(page, "Previous", nil, nil, 90, function() page.pageIndex = math.max(1, (page.pageIndex or 1) - 1); UI.Draw(page, true) end, 12, 26)
   page.prev:SetPoint("RIGHT", page.more, "LEFT", -6, 0)
-  page.count = S.Text(page, "", nil, nil, 200, 11, S.DIM)
-  page.count:SetPoint("BOTTOM", 0, 10)
-  page.count:SetJustifyH("CENTER")
+  page.count = S.Text(page, "", nil, nil, 60, 11, S.DIM)
+  page.count:SetPoint("RIGHT", page.prev, "LEFT", -8, 0)
+  page.count:SetJustifyH("RIGHT")
+  -- the bottom line: ages and the day's gain, where a mode control leaves no room at the top
+  page.status = S.Text(page, "", nil, nil, 320, 10, S.DIM)
+  page.status:SetPoint("BOTTOMLEFT", 14, 12)
+  page.status:SetWordWrap(false)
   page.stack = {}
   return page
 end
 
--- A view: { title, rows = { models }, empty = "text", action = { label, fn }, right = "text" }
+-- A view: { title, rows = { models }, empty = "text", action = { label, fn },
+-- right = "text" (top right), status = "text" (bottom left) }
 -- The page fades in when the player moves (a tab, a sub-list, a page), not
 -- when its numbers refresh behind him.
 function UI.Show(page, view, push, animate)
@@ -217,6 +230,9 @@ function UI.Draw(page, animate)
   local view = page.view or { rows = {} }
   page.title:SetText(view.title or page.def.name)
   page.right:SetText(view.right or "")
+  page.status:SetText(view.status or "")
+  page.status:ClearAllPoints()
+  page.status:SetPoint("BOTTOMLEFT", #page.stack > 0 and 110 or 14, 12)
   local rows, index, pageCount = L.Page(view.rows or {}, page.pageIndex or 1, ROWS)
   page.pageIndex = index
   for i, row in ipairs(page.rows) do row:Set(rows[i]) end
@@ -258,16 +274,20 @@ local function SellsWord(level)
   return word, WORD_COLORS[word]
 end
 
--- A call: "Buy 20 · ≤ 9s" with Done / Later / Pass.
+-- A call: "Buy 20 · Market thin" with the price in its own column and
+-- Done / Later / Pass.
 local function CallModel(call)
   local name = call.name or (call.id and G.ItemName(call.id)) or (call.recipe and tostring(call.recipe)) or L.ACT_WORDS[call.act] or ""
-  local sub = L.CallText(call)
+  local sub = L.CallVerb(call)
   local tag = L.CallTag(call)
   if tag then sub = "|cff9ad7ff" .. tag .. "|r  \194\183  " .. sub end
   if call.why then sub = sub .. "  \194\183  " .. call.why end
   if call.where and call.act ~= "buy" then sub = sub .. "  \194\183  " .. call.where end
   local item = call.id and P.DataItem(call.id)
-  if call.note then sub = sub .. "  \194\183  " .. call.note end
+  -- "If you have" is the analyser's hedge; a post or hold is only shown when he has it
+  local note = call.note
+  if note == "If you have" and (call.act == "post" or call.act == "hold") then note = nil end
+  if note then sub = sub .. "  \194\183  " .. note end
   local risk = call.risk or (item and item.risk)
   if risk == "mid" or risk == "high" then sub = sub .. "  |cff808080risk " .. risk .. "|r" end
   local word, color
@@ -279,28 +299,31 @@ local function CallModel(call)
     b = call.gain and L.Gain(call.gain) or nil, bLabel = call.key == "farm" and "Per hour" or "Gain", bColor = S.GREEN,
     call = call, done = call.done ~= nil,
     onClick = function() if G.DoCall(call) == "ah" then G.Print("Open the auction house") end end,
-    tip = call.note,
+    tip = note,
   }
 end
 
 local function DealModel(deal)
   local word, color = SellsWord(deal.sells)
   return {
-    icon = ItemIcon(deal.id), name = deal.name, sub = math.floor(deal.off * 100 + 0.5) .. "% under usual  \194\183  " .. deal.units .. " listed",
+    icon = ItemIcon(deal.id), name = deal.name,
+    sub = math.floor(deal.off * 100 + 0.5) .. "% under usual  \194\183  " .. deal.units .. " listed  \194\183  " .. L.Gain(deal.gain) .. " each",
     word = word, wordColor = color,
     a = L.MoneyColor(deal.now), aLabel = "Now", b = L.MoneyColor(deal.usual), bLabel = "Usual",
-    onClick = Open(deal.name), tip = "Gain " .. L.Money(deal.gain) .. " each",
+    onClick = Open(deal.name),
   }
 end
 
 local function FlipModel(flip)
   return {
-    icon = ItemIcon(flip.id), name = flip.name, sub = "Buy, sell to a vendor",
+    icon = ItemIcon(flip.id), name = flip.name,
     a = L.MoneyColor(flip.now), aLabel = "AH", b = L.MoneyColor(flip.vendor), bLabel = "Vendor",
     word = L.Gain(flip.gain), wordColor = S.GREEN, onClick = Open(flip.name),
   }
 end
 
+-- A bag item judged: its count, the craft word, the analyser's why. An item
+-- under an open hold call carries the call, so it can be put off or passed.
 local function BagModel(row)
   local sub = row.count .. " in bags"
   if row.craft then sub = sub .. "  \194\183  " .. row.craft end
@@ -311,6 +334,7 @@ local function BagModel(row)
     word = row.held and "Flip" or row.word, wordColor = WORD_COLORS[row.word] or S.GREY,
     a = row.now and L.MoneyColor(row.now) or nil, aLabel = "Now", b = row.usual and L.MoneyColor(row.usual) or nil, bLabel = "Usual",
     onClick = Open(row.suffix and (row.name .. " " .. row.suffix) or row.name), tip = "Sells " .. word,
+    call = row.call, id = row.id,
   }
 end
 
@@ -348,13 +372,23 @@ end
 -- Today: the call sheet
 ---------------------------------------------------------------------------
 
+-- "+12s today · Calls 3h · Prices 2h": the day's gain, the analyser's age,
+-- the price source's age.
 local function Right()
   local data = P.Data()
   local text = P.SourceText()
-  if data then text = "Updated " .. L.AgeText(data.age) .. "  \194\183  " .. text end
+  if data then text = "Calls " .. L.AgeText(data.age) .. "  \194\183  " .. text end
   local gain = L.SessionGain(G.session.startMoney, GetMoney())
   if gain and gain ~= 0 then text = L.Gain(gain) .. " today  \194\183  " .. text end
   return text
+end
+
+-- The empty line and its button when there are no prices yet: the one next
+-- step is the auction house, then a scan.
+local function ScanEmpty(withPrices)
+  if P.Source() then return withPrices, nil end
+  if G.AHOpen() then return "Scan first", { label = "Scan", fn = G.StartScan } end
+  return "Open the auction house", nil
 end
 
 local function BagLists()
@@ -366,22 +400,47 @@ local function BagLists()
   return lists
 end
 
+-- "2 open · 1 done · 1 passed": the day's calls by outcome, zeros left out.
+local function DayCounts()
+  local groups = G.DayCalls()
+  local parts = {}
+  for _, g in ipairs(L.GROUPS) do
+    if #groups[g] > 0 then table.insert(parts, #groups[g] .. " " .. L.GROUP_LABELS[g]:lower()) end
+  end
+  return #parts > 0 and table.concat(parts, "  \194\183  ") or nil
+end
+
+-- The call sheet, in the order he works: the plan line, the calls, then the
+-- lists (Hold, Post, Vendor, Deals, Vendor flips, Craft, Visit), then the
+-- notes and the day's log.
 function UI.TodayView(page)
   local rows = {}
   local data = P.Data()
   local mine, others = G.Calls()
-  local notes = L.Notes(data and data.advice)
-  for _, note in ipairs(notes) do
-    table.insert(rows, { name = note, section = true, icon = ICONS .. "INV_Misc_Note_02" })
-  end
+  local plan = L.PlanText(data and data.advice, G.Mode())
+  if plan then table.insert(rows, { name = plan, section = true, icon = ICONS .. "INV_Misc_Map_01" }) end
   local actable, holds = L.SplitHolds(mine)
   for _, call in ipairs(actable) do table.insert(rows, CallModel(call)) end
-  if #holds > 0 then
-    table.insert(rows, Section("Hold", #holds, function()
-      local list = {}
-      for _, call in ipairs(holds) do table.insert(list, CallModel(call)) end
-      UI.Show(page, { title = "Hold", rows = list }, true)
-    end, "Keep for now"))
+  -- One Hold list: bag items judged Hold (the analyser's holds among them,
+  -- with their why) plus held items that sit in the bank, mail or auctions.
+  local lists = BagLists()
+  local holdRows = lists.Hold
+  local inBags = G.me.inventory.bags
+  for _, call in ipairs(holds) do
+    if not (call.id and inBags[call.id]) then table.insert(holdRows, CallModel(call)) end
+  end
+  if #holdRows > 0 then
+    table.insert(rows, Section("Hold", #holdRows, function()
+      UI.Show(page, { title = "Hold", rows = holdRows, right = Right() }, true)
+    end))
+  end
+  for _, entry in ipairs({ { "Post", "Post" }, { "Vendor", "Vendor" } }) do
+    local label, key = entry[1], entry[2]
+    if #lists[key] > 0 then
+      table.insert(rows, Section(label, #lists[key], function()
+        UI.Show(page, { title = label, rows = lists[key], right = Right() }, true)
+      end))
+    end
   end
   local holding = L.Holding(G.db.calls)
   if #holding > 0 then
@@ -394,7 +453,18 @@ function UI.TodayView(page)
       UI.Show(page, { title = "Holding", rows = list }, true)
     end))
   end
-  table.insert(rows, Section("Today's calls", nil, function() UI.Show(page, UI.DayView(page), true) end, "Open, done, later, passed"))
+  local results = G.scan.results
+  if results then
+    local proven = L.RankDeals(results.deals, G.db.settings.showUnproven)
+    if #proven > 0 then table.insert(rows, Section("Deals", #proven, function() UI.Select("deals") end)) end
+    if #results.flips > 0 then table.insert(rows, Section("Vendor flips", #results.flips, function() UI.Select("vendor") end)) end
+  end
+  local makes = 0
+  for _, r in ipairs(G.LedgerRows()) do if r.signal == "Make" then makes = makes + 1 end end
+  if makes > 0 then table.insert(rows, Section("Craft", makes, function() UI.Select("ledger") end)) end
+  local visits = 0
+  for _, v in ipairs(G.VisitList()) do if not v.done then visits = visits + 1 end end
+  if visits > 0 then table.insert(rows, Section("Visit", visits, function() UI.Select("vendor") end)) end
   if #others > 0 then
     table.insert(rows, Section("Other chars", #others, function()
       local list = {}
@@ -406,33 +476,14 @@ function UI.TodayView(page)
       UI.Show(page, { title = "Other chars", rows = list }, true)
     end))
   end
-  -- The live checklist from the bags and Auctionator (always)
-  local lists = BagLists()
-  for _, entry in ipairs({ { "Sell", "Post" }, { "Hold", "Hold" }, { "Vendor", "Vendor" } }) do
-    local label, key = entry[1], entry[2]
-    if #lists[key] > 0 then
-      table.insert(rows, Section(label, #lists[key], function()
-        UI.Show(page, { title = label, rows = lists[key], right = Right() }, true)
-      end, key == "Post" and "Post at usual" or key == "Hold" and "Low today" or "Vendor pays more"))
-    end
+  for _, note in ipairs(L.Notes(data and data.advice)) do
+    table.insert(rows, { name = note, section = true, icon = ICONS .. "INV_Misc_Note_02" })
   end
-  local results = G.scan.results
-  if results then
-    local proven = L.RankDeals(results.deals, G.db.settings.showUnproven)
-    if #proven > 0 then table.insert(rows, Section("Buy", #proven, function() UI.Select("deals") end, "Deals")) end
-    if #results.flips > 0 then table.insert(rows, Section("Vendor flips", #results.flips, function() UI.Select("vendor") end)) end
-  end
-  local makes = 0
-  for _, r in ipairs(G.LedgerRows()) do if r.signal == "Make" then makes = makes + 1 end end
-  if makes > 0 then table.insert(rows, Section("Craft", makes, function() UI.Select("ledger") end, "Worth making")) end
-  local visits = 0
-  for _, v in ipairs(G.VisitList()) do if not v.done then visits = visits + 1 end end
-  if visits > 0 then table.insert(rows, Section("Visit", visits, function() UI.Select("vendor") end, "Vendors worth a trip")) end
-  local empty = P.Source() and "Nothing to do" or "Scan first"
-  local plan = L.PlanText(data and data.advice, G.Mode())
-  if plan then table.insert(rows, 1, { name = plan, section = true, icon = ICONS .. "INV_Misc_Map_01" }) end
-  return { title = (L.CallsBrief(mine, L.Plan(data and data.advice, G.Mode()), G.Mode()) or "Today") .. "  \194\183  " .. Right(), rows = rows, empty = empty,
-    action = not P.Source() and { label = "Scan", fn = G.StartScan } or nil }
+  local counts = DayCounts()
+  if counts then table.insert(rows, Section("Today's calls", nil, function() UI.Show(page, UI.DayView(page), true) end, counts)) end
+  local empty, action = ScanEmpty("Nothing to do")
+  return { title = L.CallsBrief(mine, L.Plan(data and data.advice, G.Mode()), G.Mode()) or "Today", status = Right(),
+    rows = rows, empty = empty, action = action }
 end
 
 -- A remembered call as a row: its words from the seen store, the outcome.
@@ -491,9 +542,8 @@ function UI.DealsView(page)
   local right = P.SourceText()
   local raw = P.env.data()
   if type(raw) == "table" and type(raw.budget) == "number" then right = "Budget " .. L.Money(raw.budget) .. "  \194\183  " .. right end
-  local view = { title = "Deals", rows = rows, right = right, empty = P.Source() and (G.scan.running and "Looking\226\128\166" or "No deals today") or "Scan first" }
-  if not P.Source() then view.action = { label = "Scan", fn = G.StartScan } end
-  return view
+  local empty, action = ScanEmpty(G.scan.running and "Looking\226\128\166" or "No deals today")
+  return { title = "Deals", rows = rows, right = right, empty = empty, action = action }
 end
 
 function UI.VendorView(page)
@@ -501,7 +551,7 @@ function UI.VendorView(page)
   local results = G.scan.results
   local flips = results and results.flips or {}
   if #flips > 0 then
-    table.insert(rows, Section("Below vendor price", #flips, nil, "Buy, sell to a vendor"))
+    table.insert(rows, Section("Below vendor price", #flips))
     for i = 1, math.min(#flips, 6) do table.insert(rows, FlipModel(flips[i])) end
     if #flips > 6 then
       table.insert(rows, Section("All", #flips, function()
@@ -513,11 +563,11 @@ function UI.VendorView(page)
   end
   local visits = G.VisitList()
   if #visits > 0 then
-    table.insert(rows, Section("Visit", #visits, nil, "Vendors worth a trip"))
+    table.insert(rows, Section("Visit", #visits))
     for _, v in ipairs(visits) do table.insert(rows, VisitModel(v)) end
   end
-  return { title = "Vendor", rows = rows, right = P.SourceText(), empty = P.Source() and "Nothing today" or "Scan first",
-    action = not P.Source() and { label = "Scan", fn = G.StartScan } or nil }
+  local empty, action = ScanEmpty("Nothing today")
+  return { title = "Vendor", rows = rows, right = P.SourceText(), empty = empty, action = action }
 end
 
 function UI.LedgerView(page)
@@ -560,17 +610,23 @@ function UI.MoneyView(page)
   local store = page.char and G.MoneyStore(page.char) or G.MoneyAll()
   local sum = M.Sum(store, M.From(page.period, today), today)
   local rows = {}
-  table.insert(rows, { name = "In", section = true, b = L.MoneyColor(sum.inTotal), bLabel = "Total", bColor = S.GREEN })
-  for _, r in ipairs(M.Rows(sum, "in")) do
-    table.insert(rows, { name = r.label, icon = ICONS .. "INV_Misc_Coin_01", b = L.MoneyColor(r.amount), bLabel = "In" })
+  if sum.inTotal > 0 then
+    table.insert(rows, { name = "In", section = true, b = L.MoneyColor(sum.inTotal), bLabel = "Total", bColor = S.GREEN })
+    for _, r in ipairs(M.Rows(sum, "in")) do
+      table.insert(rows, { name = r.label, icon = ICONS .. "INV_Misc_Coin_01", b = L.MoneyColor(r.amount), bLabel = "In" })
+    end
   end
-  table.insert(rows, { name = "Out", section = true, b = L.MoneyColor(sum.outTotal), bLabel = "Total", bColor = S.RED })
-  for _, r in ipairs(M.Rows(sum, "out")) do
-    table.insert(rows, { name = r.label, icon = ICONS .. "INV_Misc_Coin_03", b = L.MoneyColor(r.amount), bLabel = "Out" })
+  if sum.outTotal > 0 then
+    table.insert(rows, { name = "Out", section = true, b = L.MoneyColor(sum.outTotal), bLabel = "Total", bColor = S.RED })
+    for _, r in ipairs(M.Rows(sum, "out")) do
+      table.insert(rows, { name = r.label, icon = ICONS .. "INV_Misc_Coin_03", b = L.MoneyColor(r.amount), bLabel = "Out" })
+    end
   end
   local flips, bought, sold = M.FlipTotal(G.db.money.flips)
   local callsProfit, callsN = L.CallsProfit(G.db.calls, Now() - 7 * L.DAY)
-  table.insert(rows, { name = "Calls", sub = callsN .. " this week", icon = ICONS .. "INV_Misc_Note_01", b = L.Gain(callsProfit), bLabel = "Profit", bColor = callsProfit >= 0 and S.GREEN or S.RED })
+  if callsN > 0 then
+    table.insert(rows, { name = "Calls", sub = callsN .. " this week", icon = ICONS .. "INV_Misc_Note_01", b = L.Gain(callsProfit), bLabel = "Profit", bColor = callsProfit >= 0 and S.GREEN or S.RED })
+  end
   if bought > 0 or sold > 0 then
     table.insert(rows, { name = "Flips", sub = "Bought " .. L.Money(bought) .. "  \194\183  Sold " .. L.Money(sold), icon = ICONS .. "INV_Misc_Bag_10_Blue", b = L.Gain(flips), bLabel = "Profit", bColor = flips >= 0 and S.GREEN or S.RED })
   end
@@ -584,8 +640,11 @@ function UI.MoneyView(page)
   UI.MoneyBars(page, sum, today)
   UI.CharFilter(page)
   local rate = G.SessionRate()
-  local title = "Money  \194\183  Net " .. L.Gain(sum.net)
-  if rate then title = title .. "  \194\183  " .. L.Gain(rate) .. "/h" end
+  local title = "Money"
+  if #rows > 0 then
+    title = title .. "  \194\183  Net " .. L.Gain(sum.net)
+    if rate then title = title .. "  \194\183  " .. L.Gain(rate) .. "/h" end
+  end
   page.periods:Select(PERIOD_INDEX[page.period])
   return { title = title, rows = rows, empty = "Nothing yet" }
 end
@@ -831,6 +890,7 @@ local function BuildTracker()
   tracker.known = {}
   TrackerIgnoreNav(tracker)
   TrackerIgnoreNav(header)
+  TrackerIgnoreNav(fold)
   for _, line in ipairs(tracker.lines) do TrackerIgnoreNav(line) end
   local combat = CreateFrame("Frame")
   combat:RegisterEvent("PLAYER_REGEN_DISABLED")
@@ -876,14 +936,16 @@ function UI.Tracker(afterCelebration)
   local open, nPlan = L.PlanOrder(mine, plan)
   local known = tracker.known
   local brief = L.CallsBrief(mine, plan, G.Mode())
-  tracker.header.label:SetText(brief and ("Goblin \194\183 " .. brief) or ("Goblin \194\183 " .. #open .. " open"))
+  local anyDone = false
+  for _, call in ipairs(mine) do if call.done ~= nil then anyDone = true break end end
+  tracker.header.label:SetText("Goblin \194\183 " .. (brief or (#open == 0 and anyDone and "Done") or (#open .. " open")))
   tracker.fold.icon:SetTexCoord(settings.trackerCollapsed and 0 or 1, settings.trackerCollapsed and 1 or 0, 0, 1)
   if settings.trackerCollapsed then
     for _, line in ipairs(tracker.lines) do line:Hide() end
     tracker:SetHeight(26)
     tracker.known = {}
     for _, call in ipairs(open) do tracker.known[call.call] = true end
-    tracker:Show()
+    tracker:SetShown(#open > 0 or anyDone)
     return
   end
   -- a call known open last time and done now gets its tick first
@@ -926,8 +988,9 @@ function UI.Tracker(afterCelebration)
   end
   tracker.known = {}
   for _, call in ipairs(open) do tracker.known[call.call] = true end
-  tracker:SetHeight(26 + shown * LINE_H + 4)
-  tracker:SetShown(#open > 0 or celebrating ~= nil or P.Data() ~= nil)
+  tracker:SetHeight(26 + shown * LINE_H + (shown > 0 and 4 or 0))
+  -- nothing open and nothing done: no calls today, so no tracker on screen
+  tracker:SetShown(#open > 0 or celebrating ~= nil or anyDone)
 end
 
 G.OnChange(function() UI.Tracker() end)
@@ -989,7 +1052,7 @@ function UI.Briefing()
   for _, note in ipairs(notes) do table.insert(lines, note) end
   for i, line in ipairs(toast.lines) do line:SetText(lines[i] or "") end
   toast:SetHeight(S.INSET.top + S.INSET.bottom + 16 * math.max(#lines, 1) + 40)
-  toast.age:SetText("Updated " .. L.AgeText(data.age))
+  toast.age:SetText("Calls " .. L.AgeText(data.age))
   toast:Show()
   S.FadeIn(toast, 0.3)
   UI.Tracker()

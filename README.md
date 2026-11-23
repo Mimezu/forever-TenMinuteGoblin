@@ -7,7 +7,8 @@ Gold for a player with little auction-house time. Claude makes the calls, you ca
 ## Pages
 
 - **Today**: the call sheet. "Buy 20 · ≤ 9s", "Post 12 · 14s", "Visit Kazan". Done, Later, Pass per row.
-  Below it the live checklist: Sell, Hold, Vendor, Buy, Craft, Visit.
+  A post or hold shows only while you hold the item. Below it the live lists: Hold, Post, Vendor,
+  Deals, Vendor flips, Craft, Visit.
 - **Deals**: cheap now against usual, steady supply, sells. One click opens the Auctionator search.
 - **Vendor**: auctions below vendor price; vendors worth a trip.
 - **Ledger**: your recipes, every profession: Cost, Profit, Make / Wait / Skip.
@@ -22,13 +23,14 @@ Mode slider on Today: **Adventure** (on your path), **Detours**, **Goblin** (eve
 - Merchants: a coin and the gain on items worth reselling.
 - Login briefing: "6 calls · ~12 min · +3g" and up to three notes.
 - Call tracker: the open calls on screen, quest-tracker style; drag to move, fold to one line,
-  click to open Today. `/goblin tracker` turns it off. Hidden in combat.
+  click to open Today. Hidden in combat and when there is nothing to do.
+- `/goblin tracker`, `/goblin briefing`, `/goblin tooltip` turn each off and on.
 - Key bindings (AddOns): Goblin window, Mode up / down (bumpers), Call tracker.
 
 ## Data
 
 Prices come from Auctionator (always), the hourly `TenMinuteGoblinData` addon when fresher,
-and TSM when present. The age shows as "Prices 1h". No scan: "Scan first".
+and TSM when present. The ages show as "Calls 3h · Prices 1h". No scan: "Scan first".
 
 The addon records what you hold, sell, post and spend, for the analyser.
 Fields: [docs/CONTRACT.md](docs/CONTRACT.md). Reasoning: [docs/DESIGN.md](docs/DESIGN.md).

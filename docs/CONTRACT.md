@@ -138,6 +138,12 @@ count in the brief's calls, minutes or gain. `test = true` marks a niche probe
 (shown with a "Try" tag; `act = "test"` is read as a post probe). `mins` overrides the
 addon's per-act minutes (buy 0.3, post 0.2, craft 1, visit 3, farm 10, vendor 1, learn 2).
 Holds never use the mode's call cap (Adventure 4, Detours 8); they show as one "Hold n" line.
+A post, hold or vendor call of an item the account holds nowhere (bags, bank, mail, auctions)
+is not shown, not counted and not remembered in `seen`; it appears the moment the item does
+(the analyser's "If you have"). The mode cap counts the calls he can carry out. Holds are
+never tracker lines; an open hold sets the item's bag word to Hold, with the call's `why`.
+The brief uses a plan's `mins`/`gain` while every call of its `order` is open, else the sum of
+what is left of it.
 
 Live data wins while the auction house is open; otherwise the fresher of Auctionator's
 scan and `updated` wins (the data addon only under 3 h old).

@@ -279,7 +279,7 @@ eq(L.Plan({ plans = {}, plan = { mins = 9 } }, 3).mins, 9, "fallback to plan in 
 eq(L.CallsBrief(planCalls, L.Plan(perMode, 1), 1), "Plan \194\183 ~1 min \194\183 +1s", "Adventure plan brief")
 eq(select(2, L.PlanOrder(planCalls, L.Plan(perMode, 2))), 2, "Detours order")
 local ordered, nPlan = L.PlanOrder(planCalls, L.Plan(planAdvice, 3))
-eq(nPlan, 2, "two plan calls"); eq(ordered[1].call, "b", "plan order first"); eq(ordered[2].call, "a", "then the next"); eq(#ordered, 4, "the rest follow")
+eq(nPlan, 2, "two plan calls"); eq(ordered[1].call, "b", "plan order first"); eq(ordered[2].call, "a", "then the next"); eq(#ordered, 3, "the rest follow, the hold left out")
 eq(select(2, L.PlanOrder(planCalls, nil)), 0, "no plan, no order")
 eq(L.Plan({}, 3), nil, "no plan table"); eq(L.Plan(nil, 3), nil, "no advice")
 calls = L.Calls(d.advice, now, { c1 = { state = "done", done = now - 100, t = now - 100, paid = 0 } })
@@ -419,5 +419,30 @@ local page, p, pages = L.Page({ 1, 2, 3, 4, 5 }, 2, 2)
 eq(#page, 2, "page rows"); eq(page[1], 3, "page content"); eq(pages, 3, "page count")
 page, p = L.Page({ 1, 2 }, 9, 8)
 eq(p, 1, "page clamped"); eq(#page, 2, "page clamped rows")
+
+-- 0.3.3: the row verb, holds out of the tracker, the keep predicate, the shrinking plan brief
+eq(L.CallVerb({ act = "post", qty = 12, price = 1450 }), "Post 12", "verb and count, no price")
+eq(L.CallVerb({ key = "vendor", act = "visit" }), "Visit", "verb alone")
+eq(L.CallText({ act = "post", qty = 12, price = 1450 }), "Post 12 \194\183 14s 50c", "call text still carries the price")
+local holdAdvice = { sell = { { id = 1, call = "s1", gain = 100, mins = 1 }, { id = 2, call = "s2", gain = 50, mins = 1 } },
+  hold = { { id = 3, call = "h1", gain = 900 }, { id = 4, call = "h2" } },
+  plans = { [1] = { order = { "s1", "s2" }, mins = 7, gain = 777 } } }
+local held = { [1] = true, [3] = true }
+local kept = L.Calls(holdAdvice, now, nil, nil, 1, function(row, act)
+  if act == "post" or act == "hold" then return held[row.id] == true end
+  return true
+end)
+eq(#kept, 2, "keep: posts and holds of items not held are dropped")
+eq(kept[1].call, "s1", "kept post"); eq(kept[2].call, "h1", "kept hold")
+local keptDone = L.Calls(holdAdvice, now, { s2 = { state = "done", done = now, t = now } }, nil, 1, function() return false end)
+eq(#keptDone, 1, "a done call stays whatever keep says"); eq(keptDone[1].call, "s2", "the done one")
+local openOrder, nOrder = L.PlanOrder(kept, L.Plan(holdAdvice, 1))
+eq(#openOrder, 1, "holds are not tracker lines"); eq(nOrder, 1, "one plan call open")
+eq(L.CallsBrief(kept, L.Plan(holdAdvice, 1), 1), "Plan \194\183 ~1 min \194\183 +1s", "part of the plan shown: the brief sums what is left")
+local allOpen = L.Calls(holdAdvice, now, nil, nil, 1)
+eq(L.CallsBrief(allOpen, L.Plan(holdAdvice, 1), 1), "Plan \194\183 ~7 min \194\183 +7s 77c", "whole plan open: the plan's own figures")
+local noneOpen = L.Calls(holdAdvice, now, { s1 = { state = "done", done = now, t = now }, s2 = { state = "done", done = now, t = now } }, nil, 1)
+eq(L.CallsBrief(noneOpen, L.Plan(holdAdvice, 1), 1), nil, "plan all done: no brief")
+eq(L.CallsBrief(allOpen, { mins = 12, gain = 30000 }, 1), "Plan \194\183 ~12 min \194\183 +3g", "a plan without an order keeps its figures")
 
 if fails == 0 then print("ok") else print(fails .. " failures"); os.exit(1) end

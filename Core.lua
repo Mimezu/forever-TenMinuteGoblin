@@ -1173,6 +1173,7 @@ end
 function G.BagRows()
   local rows = {}
   local rules = G.Rules()
+  local holds = G.HoldCalls()
   for itemID, count in pairs(me.inventory.bags) do
     local name, _, quality, icon, sellPrice, bindType = G.Item(itemID)
     if name and (quality or 0) >= 1 then
@@ -1185,14 +1186,15 @@ function G.BagRows()
       local level = P.Sells(key)
       local word = L.SellWord(now, usual, sellPrice, level, bound, rules)
       local held = L.HeldFor(db.calls, itemID)
-      if held then word = "Hold" end
+      local holdCall = holds[itemID]
+      if held or holdCall then word = "Hold" end
       local craft = (not bound) and G.CraftWord(itemID, now or usual) or nil
       if word then
         local unit = word == "Vendor" and (sellPrice or 0) or (now or usual or 0)
         table.insert(rows, {
           id = itemID, key = key, name = name, icon = icon, count = count, now = now, usual = usual,
-          word = word, sells = level, note = L.ItemNote(P.DataItem(itemID)), value = unit * count,
-          held = held ~= nil, craft = craft, suffix = P.KeySuffix(key),
+          word = word, sells = level, note = (holdCall and holdCall.why) or L.ItemNote(P.DataItem(itemID)), value = unit * count,
+          held = held ~= nil, craft = craft, suffix = P.KeySuffix(key), call = holdCall,
         })
       end
     end
@@ -1205,12 +1207,32 @@ end
 -- Calls: the analyser's orders, their outcomes (the one state store)
 ---------------------------------------------------------------------------
 
+-- A post or hold of an item the account holds nowhere (bags, bank, mail,
+-- auctions) is not a call he can carry out: the analyser writes those with
+-- "If you have"; the addon knows the bags live, and the call appears the
+-- moment the item does.
+local function CanDo(row, act)
+  if (act == "post" or act == "hold" or act == "vendor") and type(row.id) == "number" then
+    return G.Holdings(row.id) > 0
+  end
+  return true
+end
+
 function G.Calls()
   local data = P.Data()
-  local calls = L.Calls(data and data.advice, Now(), db.calls, session.start, G.Mode())
+  local calls = L.Calls(data and data.advice, Now(), db.calls, session.start, G.Mode(), CanDo)
   local mine, others = L.SplitCalls(calls, myKey)
   L.Seen(db.seen, mine, Now())
   return mine, others
+end
+
+-- Open hold calls by item: the analyser's word beats the live sell word.
+function G.HoldCalls()
+  local map = {}
+  for _, call in ipairs((G.Calls())) do
+    if call.act == "hold" and call.done == nil and call.id then map[call.id] = call end
+  end
+  return map
 end
 
 -- Every call the analyser issues now, any tier, keyed by id (the day list).
@@ -1748,6 +1770,11 @@ SlashCmdList.TENMINUTEGOBLIN = function(text)
     db.settings.tracker = not db.settings.tracker
     Print("tracker " .. (db.settings.tracker and "on" or "off"))
     G.Changed("calls")
+  elseif text == "briefing" or text == "tooltip" then
+    db.settings[text] = not db.settings[text]
+    Print(text .. " " .. (db.settings[text] and "on" or "off"))
+  elseif text == "help" then
+    Print("/goblin today | deals | vendor | ledger | money | scan | tracker | briefing | tooltip")
   elseif text ~= "" and ({ today = 1, deals = 1, vendor = 1, ledger = 1, money = 1 })[text] then
     G.Open(text)
   else

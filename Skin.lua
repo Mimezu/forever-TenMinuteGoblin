@@ -149,6 +149,7 @@ end
 -- A yellow heading with a fading gold rule under it.
 function S.Heading(parent, value, x, y, width)
   local label = S.Text(parent, value, x + 4, y, width, 11, S.YELLOW)
+  label:SetWordWrap(false) -- a long title ends in an ellipsis, never on the rows
   local rule = parent:CreateTexture(nil, "ARTWORK")
   S.Gradient(rule, "HORIZONTAL", { 1, 0.82, 0, 0.45 }, { 1, 0.82, 0, 0 })
   rule:SetHeight(1)

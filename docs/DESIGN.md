@@ -60,6 +60,17 @@ hook, AH (post event → deposit, else buy). Daily buckets per character for 90 
 weekly. Nothing here is exact to the copper when two things happen in the same 0.4 s; the
 page says what it knows.
 
+## The sheet shows what he can do
+
+The analyser sees the inventory only from the last logout (none at all on the first day) and
+hedges with "If you have". The addon sees the bags live, so a post, hold or vendor call of an
+item held nowhere on the account is dropped before the mode cap, and the cap's four Adventure
+slots go to calls he can carry out. The Today page reads top down in the order he works:
+plan line, calls, Hold / Post / Vendor from the bags, Deals, Vendor flips, Craft, Visit, then
+the analyser's notes and the day's log. Sections that open a list carry a small arrow. With no
+prices yet the one next step is on the page: "Open the auction house", then "Scan first" with
+its button.
+
 ## Left out, on purpose
 
 - No automated buying, posting or cancelling (protected; the player clicks).

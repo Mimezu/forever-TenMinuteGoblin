@@ -556,9 +556,11 @@ end
 -- The analyser's calls, one list: { id, call, act, qty, price, until, gain,
 -- why, key (advice list), state, done }. Expired calls are dropped, passed
 -- calls too, calls put off (state "later") since sessionStart, and calls
--- above the goblin mode (nil mode: all). Ordered by gain, then list order;
--- done calls last. Adventure and Detours cap the open calls.
-function L.Calls(advice, now, outcomes, sessionStart, mode)
+-- above the goblin mode (nil mode: all). keep(row, act) -> false drops a
+-- call before the cap (the game side: a post or hold of an item the account
+-- does not hold). Ordered by gain, then list order; done calls last.
+-- Adventure and Detours cap the open calls.
+function L.Calls(advice, now, outcomes, sessionStart, mode, keep)
   local calls = {}
   if type(advice) ~= "table" then
     return calls
@@ -579,6 +581,7 @@ function L.Calls(advice, now, outcomes, sessionStart, mode)
           local hidden = state == "pass"
             or (state == "later" and sessionStart ~= nil and (outcome.t or 0) >= sessionStart)
             or (mode ~= nil and not L.InMode(row.tier, mode))
+            or (keep ~= nil and state ~= "done" and keep(row, act) == false)
           if not hidden then
           table.insert(calls, {
             id = row.id,
@@ -674,14 +677,20 @@ function L.SplitCalls(calls, me)
   return mine, others
 end
 
+-- "Buy 20", "Post 12", "Craft 5", "Visit": the verb and the count, for a row
+-- whose price has its own column.
+function L.CallVerb(call)
+  local word = L.ACT_WORDS[call.act] or L.ACT_WORDS[L.ADVICE_ACTS[call.key] or "buy"] or "Do"
+  if type(call.qty) == "number" and call.qty > 0 then
+    return word .. " " .. call.qty
+  end
+  return word
+end
+
 -- "Buy 20 · ≤ 9s", "Post 12 · 4s 50c", "Craft 5", "Visit", "Hold", "Get",
 -- "Try 2 · post 45s" (a niche probe)
 function L.CallText(call)
-  local word = L.ACT_WORDS[call.act] or L.ACT_WORDS[L.ADVICE_ACTS[call.key] or "buy"] or "Do"
-  local text = word
-  if type(call.qty) == "number" and call.qty > 0 then
-    text = text .. " " .. call.qty
-  end
+  local text = L.CallVerb(call)
   if type(call.price) == "number" and call.price > 0 then
     local sep = (call.act == "buy") and " \194\183 \226\137\164 " or (call.act == "test") and " \194\183 post " or " \194\183 "
     text = text .. sep .. L.Money(call.price)
@@ -810,12 +819,13 @@ function L.Plan(advice, mode)
   return nil
 end
 
--- Open calls in the plan's order first, then the rest. Returns the list and
--- how many are the plan's.
+-- Open calls in the plan's order first, then the rest. Holds are reminders,
+-- not calls to carry out: left out (the sheet lists them apart). Returns
+-- the list and how many are the plan's.
 function L.PlanOrder(calls, plan)
   local open = {}
   for _, call in ipairs(calls or {}) do
-    if call.done == nil then table.insert(open, call) end
+    if call.done == nil and call.act ~= "hold" then table.insert(open, call) end
   end
   local order = plan and type(plan.order) == "table" and plan.order or nil
   if not order then return open, 0 end
@@ -840,13 +850,17 @@ local function minsText(minutes)
 end
 
 -- "6 calls · ~12 min · +3g": open calls, holds and farming left out of the
--- count and the sums (optional activities, not calls). In Goblin mode with a
--- plan: "Plan · ~N min · +Xg · ~Y/h" from the plan (sums over its calls when
--- it gives none). nil without calls.
+-- count and the sums (optional activities, not calls). With a plan:
+-- "Plan · ~N min · +Xg · ~Y/h" from the plan's figures while every call of
+-- its order is open; once some are done or hidden, the sum of what is left
+-- (so the line shrinks as he works). A plan with an order and nothing open
+-- in it falls back to the plain count. nil without calls.
 function L.CallsBrief(calls, plan, mode)
-  if plan then
+  local order = plan and type(plan.order) == "table" and plan.order or nil
+  if plan and (order == nil or #order == 0 or select(2, L.PlanOrder(calls, plan)) > 0) then
     local ordered, n = L.PlanOrder(calls, plan)
     local minutes, gain = tonumber(plan.mins or plan.minutes), tonumber(plan.gain)
+    if order and n < #order then minutes, gain = nil, nil end
     if minutes == nil or gain == nil then
       local m, g = 0, 0
       for i = 1, n do
