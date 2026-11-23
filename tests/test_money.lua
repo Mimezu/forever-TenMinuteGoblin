@@ -201,4 +201,18 @@ eq(M.DepositLost(es, 201, 100), 100, "moved"); eq(es.days[200]["out:deposit"], 5
 eq(M.DepositLost(es, 201, 100), 50, "only what the ledger held moves"); eq(es.days[201]["out:depositlost"], 150, "lost summed")
 eq(M.Sum(es, nil, 201).outTotal, 150, "nothing spent twice")
 
+-- Partial commodity sales
+local ps = {}
+M.PostRecord(ps, { id = 1, item = 3860, qty = 20, unit = 1400, t = t0 })
+local p1, closed = M.PostSale(ps, 3860, 5, t0 + 10, { got = 7000, net = 6650, unit = 1400 })
+eq(p1.soldQty, 5, "five sold"); eq(closed, false, "still open"); eq(p1.state, nil, "not closed"); eq(p1.got, 7000, "got summed")
+eq(M.PostRemaining(p1, 12), 8, "owned list shows 12 left: 8 sold"); eq(M.PostRemaining(p1, 15), 8, "a larger remainder never lowers it")
+p1, closed = M.PostSale(ps, 3860, 12, t0 + 20, { got = 16800, net = 15960, unit = 1400 })
+eq(p1.soldQty, 20, "all sold"); eq(closed, true, "closed"); eq(p1.state, "sold", "sold state"); eq(p1.net, 22610, "net summed")
+eq(M.PostSale(ps, 3860, 1, t0), nil, "no open post left")
+eq(M.PostRemaining(nil, 1), 0, "remaining nil post")
+-- COD
+eq(cls(-500, { mail = true, cod = 500 }), "out:cod", "cod payment")
+eq(M.Rows({ cats = { ["out:cod"] = 5 } }, "out")[1].label, "COD", "cod labelled")
+
 if fails == 0 then print("ok") else print(fails .. " failures"); os.exit(1) end

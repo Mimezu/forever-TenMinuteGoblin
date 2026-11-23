@@ -489,6 +489,9 @@ function G.SnapshotAuctions()
         if unit then entry.price = unit end
         auctions[id] = entry
       end
+      if info.auctionID and known[info.auctionID] and info.status ~= 1 then
+        M.PostRemaining(known[info.auctionID], qty) -- fewer than posted: the rest sold
+      end
       if info.auctionID and not known[info.auctionID] then
         local pending, at = M.PendingMatch(pendingPosts, id, qty, unit)
         if pending then
@@ -592,6 +595,7 @@ end
 local soldPattern = L.Pattern(type(ERR_AUCTION_SOLD_S) == "string" and ERR_AUCTION_SOLD_S or "A buyer has been found for your auction of %s.")
 local expiredPattern = L.Pattern(type(AUCTION_EXPIRED_MAIL_SUBJECT) == "string" and AUCTION_EXPIRED_MAIL_SUBJECT or "Auction expired: %s")
 local removedPattern = L.Pattern(type(AUCTION_REMOVED_MAIL_SUBJECT) == "string" and AUCTION_REMOVED_MAIL_SUBJECT or "Auction cancelled: %s (%d)")
+local outbidPattern = L.Pattern(type(AUCTION_OUTBID_MAIL_SUBJECT) == "string" and AUCTION_OUTBID_MAIL_SUBJECT or "Outbid on %s")
 
 local function SaleEntry(itemID, name)
   local entry = db.sales[itemID]
@@ -653,11 +657,11 @@ end
 
 -- One mail as the ledger reads it, nil while it is still loading.
 local function ReadMail(i)
-  local _, _, sender, subject, money = Safe(GetInboxHeaderInfo, i)
+  local _, _, sender, subject, money, cod = Safe(GetInboxHeaderInfo, i)
   if type(subject) ~= "string" or subject == (RETRIEVING_DATA or "Retrieving data") then return nil end
   local invoiceType, itemName, player, bid, buyout, deposit, consignment, count = Invoice(i)
   local _, itemID, _, itemCount = Safe(GetInboxItem, i, 1)
-  return { sender = sender, subject = subject, money = money, invoiceType = invoiceType, itemName = itemName,
+  return { sender = sender, subject = subject, money = money, cod = cod, invoiceType = invoiceType, itemName = itemName,
     player = player, bid = bid, buyout = buyout, deposit = deposit, consignment = consignment, count = count,
     itemID = itemID, itemCount = itemCount }
 end
@@ -675,7 +679,11 @@ local function OnTake(index)
   index = tonumber(index)
   if not index then return end
   local m = ReadMail(index) or mailCache[index]
-  if m then taking = { index = index, mail = m } end
+  if m then
+    taking = { index = index, mail = m }
+    -- a COD: the item's price leaves the purse at the take
+    if type(m.cod) == "number" and m.cod > 0 then ctx.cod, ctx.codAt = m.cod, GetTime() end
+  end
 end
 
 -- One consumed mail: a sale, a purchase, an expiry or a cancel.
@@ -703,13 +711,27 @@ local function ConsumeMail(m)
       if sale.gross > 0 then entry.price = sale.gross end
       M.FlipSold(db.money.flips, itemID, sale.gross)
       G.LinkSale(itemID, sale.gross, sale.count, sale.net)
-      M.PostMatch(me.posts, itemID, "sold", now, { got = sale.gross, net = sale.net, dep = sale.refund, est = nil, unit = sale.unit })
+      -- a commodity sells in parts: the post closes when every unit is gone
+      M.PostSale(me.posts, itemID, sale.count, now, { got = sale.gross, net = sale.net, dep = sale.refund, est = nil, unit = sale.unit })
     end
     return true
   elseif m.invoiceType == "buyer" and m.itemName then
+    -- a purchase by mail: the exact cost and units of the buy call
     local buy = M.BuyFromInvoice(m.bid, m.buyout, m.count)
     local itemID = m.itemID or ResolveName(m.itemName)
     if itemID and buy.cost > 0 then G.LinkBuy(itemID, buy.cost, buy.count) end
+    return true
+  elseif type(m.subject) == "string" and outbidPattern and m.subject:match(outbidPattern) then
+    -- the bid back: it nets against the bid, never income
+    if type(m.money) == "number" and m.money > 0 then
+      local store, day = G.MoneyStore(), M.Day(now)
+      local taken, parts = M.LedgerTake(settled, m.money, GetTime())
+      for _, part in ipairs(parts) do M.Unrecord(store, part.day, "in", part.cat, part.amount) end
+      local left = M.Refund(store, day, "ahbuy", m.money)
+      if left > 0 then M.Record(store, day, "in", "mail", left) end
+      if m.money > taken then M.LedgerAdd(skips, m.money - taken, GetTime()) end
+      G.Changed("money")
+    end
     return true
   elseif type(m.subject) == "string" then
     local name = expiredPattern and m.subject:match(expiredPattern)
@@ -755,8 +777,36 @@ function G.LinkBuy(itemID, cost, qty)
     newest.paidExact = (newest.paidExact or 0) + cost
     newest.paid = newest.paidExact
     newest.qtyExact = (newest.qtyExact or 0) + (qty or 1)
+    if (newest.qty or 0) < newest.qtyExact then newest.qty = newest.qtyExact end
     G.Changed("calls")
+  else
+    G.CompleteBuy(itemID, qty, cost, true)
   end
+end
+
+-- A purchase of `qty` units for `paid`: the open buy call for the item is
+-- done (or its figures grow). exact: from a buyer invoice.
+function G.CompleteBuy(itemID, qty, paid, exact)
+  if type(itemID) ~= "number" then return nil end
+  qty = (type(qty) == "number" and qty > 0) and qty or 1
+  local mine = G.Calls()
+  for _, call in ipairs(mine) do
+    if call.key == "buy" and call.id == itemID then
+      local o = type(db.calls[call.call]) == "table" and db.calls[call.call] or {}
+      local extra = { id = itemID, qty = (o.qty or 0) + qty }
+      if type(paid) == "number" and paid > 0 then
+        if exact then
+          o.paidExact = (o.paidExact or 0) + paid
+          extra.paidExact, extra.paid = o.paidExact, o.paidExact
+        else
+          extra.paid = o.paidExact or ((o.paid or 0) + paid)
+        end
+      end
+      G.SetCallState(call.call, "done", extra)
+      return call
+    end
+  end
+  return nil
 end
 
 -- Sell-through over every character's posts.
@@ -1233,9 +1283,23 @@ function G.CheckBuyCalls()
   if count > active.count then
     local paid = math.max(0, active.money - GetMoney())
     local qty = count - active.count
-    local o = type(db.calls[active.call.call]) == "table" and db.calls[active.call.call] or {}
-    G.SetCallState(active.call.call, "done", { id = active.id, paid = o.paidExact or ((o.paid or 0) + paid), qty = (o.qty or 0) + qty })
+    local o = type(db.calls[active.call.call]) == "table" and db.calls[active.call.call] or nil
+    if not (o and o.state == "done") then
+      -- the purchase events (COMMODITY_PURCHASED, PURCHASE_COMPLETED, the buyer mail) carry the figures otherwise
+      G.SetCallState(active.call.call, "done", { id = active.id, paid = paid, qty = qty })
+    end
     active.count, active.money = count, GetMoney()
+  end
+end
+
+-- Bids placed (PlaceBid(auctionID, amount)): a buyout is a bid at the buyout.
+local bids = {}
+local function HookBuying()
+  if not (C_AuctionHouse and hooksecurefunc) then return end
+  if type(C_AuctionHouse.PlaceBid) == "function" then
+    hooksecurefunc(C_AuctionHouse, "PlaceBid", function(auctionID, amount)
+      if type(auctionID) == "number" then bids[auctionID] = { amount = tonumber(amount), t = GetTime() } end
+    end)
   end
 end
 
@@ -1308,6 +1372,7 @@ local function Context()
     ah = ctx.ah, merchant = ctx.merchant, mail = ctx.mail, trainer = ctx.trainer,
     loot = ctx.loot, quest = Recent(ctx.quest, 3) or nil,
     repair = Recent(ctx.repairAt, 4) and (ctx.repair or true) or nil,
+    cod = Recent(ctx.codAt, 6) and ctx.cod or nil,
     taxi = Recent(ctx.taxiAt, 6) and (ctx.taxi or true) or nil,
     postage = Recent(ctx.postageAt, 3) or nil, mailAuction = ctx.mailAuction,
     ahEvent = Recent(ctx.ahEventAt, 2) and ctx.ahEvent or nil,
@@ -1337,7 +1402,7 @@ local function SettleMoney()
       G.Changed("money")
     end
   end
-  ctx.loot, ctx.repairAt, ctx.taxiAt, ctx.postageAt, ctx.mailAuction = nil, nil, nil, nil, nil
+  ctx.loot, ctx.repairAt, ctx.taxiAt, ctx.postageAt, ctx.mailAuction, ctx.codAt = nil, nil, nil, nil, nil, nil
 end
 
 local function OnMoney()
@@ -1511,6 +1576,7 @@ function handlers.PLAYER_LOGIN()
   HookAuctionator()
   HookMoneySources()
   HookPosting()
+  HookBuying()
   HookTooltips()
   G.SnapshotBags()
   G.SnapshotCharacter()
@@ -1594,7 +1660,24 @@ function handlers.AUCTION_HOUSE_AUCTION_CREATED()
   C_Timer.After(1.5, QueryOwned) -- the new post shows in the owned list, and is recorded
 end
 function handlers.COMMODITY_PURCHASE_SUCCEEDED() ctx.ahEvent, ctx.ahEventAt = "buy", GetTime() end
-function handlers.AUCTION_HOUSE_PURCHASE_COMPLETED() ctx.ahEvent, ctx.ahEventAt = "buy", GetTime() end
+function handlers.COMMODITY_PRICE_UPDATED(_, total) ctx.commodityTotal = tonumber(total) end
+-- COMMODITY_PURCHASED(itemID, quantity): the buy call is done with the units; the
+-- last quoted total is its price until the buyer mail says exactly
+function handlers.COMMODITY_PURCHASED(itemID, quantity)
+  ctx.ahEvent, ctx.ahEventAt = "buy", GetTime()
+  G.CompleteBuy(itemID, quantity, ctx.commodityTotal, false)
+  ctx.commodityTotal = nil
+end
+-- AUCTION_HOUSE_PURCHASE_COMPLETED(auctionID): an item bought outright; the
+-- item is the call whose search is open, the price the bid placed
+function handlers.AUCTION_HOUSE_PURCHASE_COMPLETED(auctionID)
+  ctx.ahEvent, ctx.ahEventAt = "buy", GetTime()
+  local bid = bids[auctionID]
+  bids[auctionID] = nil
+  if active and active.call then
+    G.CompleteBuy(active.id, active.call.qty and 1 or 1, bid and bid.amount or nil, false)
+  end
+end
 
 function handlers.TRADE_SKILL_SHOW() CaptureRecipesSoon() end
 function handlers.TRADE_SKILL_LIST_UPDATE() CaptureRecipesSoon() end

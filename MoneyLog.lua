@@ -8,10 +8,10 @@ M.DAY = 86400
 M.KEEP_DAYS = 90 -- daily buckets this long, then weekly
 
 M.IN = { "ah", "vendor", "loot", "quest", "mail", "other" }
-M.OUT = { "ahbuy", "deposit", "depositlost", "vendor", "repair", "flight", "training", "postage", "other" }
+M.OUT = { "ahbuy", "deposit", "depositlost", "vendor", "repair", "flight", "training", "postage", "cod", "other" }
 M.LABELS = {
   ah = "AH", ahbuy = "AH buys", deposit = "Deposits", depositlost = "Deposits lost", vendor = "Vendor", repair = "Repairs",
-  flight = "Flights", training = "Training", postage = "Postage", loot = "Loot", quest = "Quests",
+  flight = "Flights", training = "Training", postage = "Postage", cod = "COD", loot = "Loot", quest = "Quests",
   mail = "Mail", other = "Other",
 }
 M.PERIODS = { "today", "week", "month", "all" }
@@ -175,6 +175,7 @@ function M.Classify(delta, ctx)
     return "in", "other"
   end
   if ctx.repair then return "out", "repair" end
+  if ctx.cod then return "out", "cod" end
   if ctx.taxi then return "out", "flight" end
   if ctx.trainer then return "out", "training" end
   if ctx.postage then return "out", "postage" end
@@ -279,6 +280,42 @@ function M.PostMatch(posts, itemID, state, now, extra)
     for k, v in pairs(extra or {}) do best[k] = v end
   end
   return best
+end
+
+-- A sale of `count` units of an item: the open post nearest the unit price
+-- takes them (soldQty, got, net summed) and closes only when every unit is
+-- gone. Returns the post and whether it closed.
+function M.PostSale(posts, itemID, count, now, extra)
+  count = (type(count) == "number" and count > 0) and count or 1
+  local best
+  for _, p in ipairs(posts or {}) do
+    if p.item == itemID and p.state == nil then
+      if best == nil or (extra and extra.unit and p.unit and math.abs(p.unit - extra.unit) < math.abs((best.unit or 0) - extra.unit))
+          or (not (extra and extra.unit) and (p.t or 0) < (best.t or 0)) then
+        best = p
+      end
+    end
+  end
+  if not best then return nil, false end
+  best.soldQty = (best.soldQty or 0) + count
+  for k, v in pairs(extra or {}) do
+    if k == "got" or k == "net" or k == "dep" then best[k] = (best[k] or 0) + v
+    elseif k ~= "unit" then best[k] = v end
+  end
+  best.unit = best.unit or (extra and extra.unit)
+  local closed = best.soldQty >= (best.qty or 1)
+  if closed then
+    best.state, best.e = "sold", now
+  end
+  return best, closed
+end
+
+-- The owned list shows fewer units than were posted: the rest sold.
+function M.PostRemaining(post, remaining)
+  if type(post) ~= "table" or type(remaining) ~= "number" then return 0 end
+  local sold = math.max(0, (post.qty or 1) - remaining)
+  if sold > (post.soldQty or 0) then post.soldQty = sold end
+  return post.soldQty or 0
 end
 
 -- The cancelled mail of an auction AUCTION_CANCELED already closed: that

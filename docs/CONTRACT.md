@@ -49,7 +49,9 @@ TenMinuteGoblinDB = {
                 or from the seller invoice when sold), est = true while estimated,
           t = posted (approx = true when back-dated from an auction first seen on the owned list),
           state = nil | "sold" | "expired" | "cancelled", e = ended,
-          got = gross copper, net = gross - the house's cut, back = qty returned },
+          soldQty = units sold so far (a commodity sells in parts: the post closes only when
+                    soldQty reaches qty; the owned list's quantity drop raises it too),
+          got = gross copper, net = gross - the house's cut (summed over the parts), back = qty returned },
       },
       -- Sold / expired are read when the mail is consumed (CLOSE_INBOX_ITEM; the mail is read
       -- again at the take call, since the indices shift once it is gone). AUCTION_CANCELED
@@ -71,6 +73,9 @@ TenMinuteGoblinDB = {
       id = itemID, qty, paid = copper,
       got = gross sale copper, gross = the same, net = exact from the seller invoice (gross - consignment;
             the analyser uses net), paidExact / qtyExact = from buyer invoices when they arrive,
+      -- a buy call completes from any purchase path: units in the bags, COMMODITY_PURCHASED
+      -- (quantity; the last quoted total as paid), AUCTION_HOUSE_PURCHASE_COMPLETED (the bid
+      -- placed), or the buyer invoice by mail (exact cost and units),
       from = buy callId, sold = t, soldQty },
   },
   -- Pass hides that call id for good (the analyser reissues a new id after its
@@ -88,7 +93,8 @@ TenMinuteGoblinDB = {
 
 Day number = `floor(time / 86400)` (UTC); week = `floor(day / 7)`.
 Categories, in: `ah vendor loot quest mail other`; out: `ahbuy deposit depositlost vendor
-repair flight training postage other`.
+repair flight training postage cod other`. A COD paid at the mailbox is `out:cod`. An
+"Outbid on" mail's money is taken off `out:ahbuy` (the bid it returns), never income.
 Exact figures: a sale's `in:ah` is the invoice's net (bid minus consignment; the bid is the sale
 price, a buyout being a bid at the buyout); its deposit refund is taken off `out:deposit` (newest
 days first), never income; `in:quest` is QUEST_TURNED_IN's money. An exact figure and its purse
