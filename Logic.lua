@@ -884,9 +884,10 @@ function L.PlanLeft(plan, advice, outcomes)
   local minutes, gain = tonumber(plan.mins or plan.minutes), tonumber(plan.gain)
   local doneM, doneG, done, sumM, sumG = 0, 0, 0, 0, 0
   for _, id in ipairs(order) do
-    local row = rows[id] or {}
-    local m = tonumber(row.mins or row.minutes) or L.ACT_MINUTES[row.act or L.ADVICE_ACTS[row.key or "buy"]] or 0
-    local g = type(row.gain) == "number" and row.gain or 0
+    local row = rows[id]
+    -- an id the advice no longer carries counts nothing
+    local m = row and (tonumber(row.mins or row.minutes) or L.ACT_MINUTES[row.act or L.ADVICE_ACTS[row.key or "buy"]] or 0) or 0
+    local g = row and type(row.gain) == "number" and row.gain or 0
     sumM, sumG = sumM + m, sumG + g
     local o = type(outcomes) == "table" and outcomes[id]
     if type(o) == "table" and (o.state == "done" or (o.state == nil and o.done)) then
