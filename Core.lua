@@ -167,10 +167,27 @@ function G.Item(itemID)
   return name, link, quality, icon, sellPrice, bindType, classID, subClassID
 end
 
+-- The item's name: the client's, else the analyser's (TenMinuteGoblinData
+-- items[id].name), else nil while it loads.
 function G.ItemName(itemID, suffix)
   local name = G.Item(itemID)
+  if not name then
+    local item = P.DataItem(itemID)
+    name = item and type(item.name) == "string" and item.name or nil
+  end
   if not name then return nil end
   return suffix and (name .. " " .. suffix) or name
+end
+
+-- The item's icon, even before its data is cached.
+function G.ItemIcon(itemID)
+  local _, _, _, icon = G.Item(itemID)
+  if icon then return icon end
+  if C_Item and C_Item.GetItemIconByID then
+    local byID = Safe(C_Item.GetItemIconByID, itemID)
+    if byID then return byID end
+  end
+  return nil
 end
 
 function G.SellPrice(itemID)

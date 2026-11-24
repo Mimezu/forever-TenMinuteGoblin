@@ -128,6 +128,42 @@ eq(#ranked, 2, "unproven shown"); eq(ranked[1], deal, "best first")
 eq(L.Deal(nil, 100), nil, "deal without stats")
 eq(L.Deal(s, nil), nil, "deal without now")
 
+-- The Deals page filter: the analyser's verdicts, the budget, slow sellers
+local function mkDeal(id, now, usual, sells, units)
+  local gain = usual * 0.95 - now
+  return { id = id, now = now, usual = usual, gain = gain, off = 1 - now / usual, units = units or 20, lot = gain * (units or 20), sells = sells, score = gain * (units or 20) * L.SellWeight(sells), name = "i" .. id }
+end
+local items = {
+  [1] = { sells = "fast", level = 1500 },               -- fine; the analyser's level is the usual
+  [2] = { sells = "slow", speed = "dead" },             -- dead
+  [3] = { sells = "fast", band = "crashing" },          -- crashing
+  [4] = { sells = "fast", poison = true },              -- poison
+  [5] = { sells = "fast", tiny = true },                -- tiny
+  [6] = {},                                             -- no sells word
+}
+local function item(id) return items[id] end
+local pageDeals = {
+  mkDeal(1, 600, 1400, "fast"),           -- kept; usual becomes 15s, gain grows
+  mkDeal(2, 600, 1500, "slow"), mkDeal(3, 600, 1500, "fast"), mkDeal(4, 600, 1500, "fast"), mkDeal(5, 600, 1500, "fast"), mkDeal(6, 600, 1500, "fast"),
+  mkDeal(7, 199900, 359000, "slow"),       -- 19g99: over the 10g budget
+  mkDeal(8, 60000, 120000, "slow"),        -- 6g slow: over a quarter of the budget
+  mkDeal(9, 2000, 5000, "slow"),           -- 20s slow: cheap against the budget, kept
+  mkDeal(10, 3000, 7000, nil),             -- unproven: hidden unless asked
+  mkDeal(11, 500, 1200, "fast"),           -- already a buy call on the sheet
+}
+local keptDeals, hiddenN = L.DealFilter(pageDeals, { budget = 100300, item = item, taken = { [11] = true } })
+eq(#keptDeals, 2, "two deals survive"); eq(hiddenN, 9, "nine hidden")
+eq(keptDeals[1].id, 9, "the cheap slow one ranks first by lot gain")
+eq(keptDeals[2].id, 1, "the fast one"); eq(keptDeals[2].usual, 1500, "the analyser's level is the usual"); eq(keptDeals[2].rawUsual, 1400, "the raw usual kept aside")
+local keptAll = L.DealFilter(pageDeals, { budget = 100300, item = item, showUnproven = true })
+eq(#keptAll, 5, "unproven: slow and unknown sellers shown, verdicts and budget still apply")
+local noBudget = L.DealFilter(pageDeals, { item = item })
+eq(#noBudget, 2, "without a budget slow sellers stay hidden, fast ones stay"); eq(noBudget[1].id == 1 or noBudget[1].id == 11, true, "a fast one")
+local levelOut = L.DealFilter({ mkDeal(12, 1400, 2500, "fast") }, { item = function() return { sells = "fast", level = 1500 } end })
+eq(#levelOut, 0, "the analyser's level says it is not cheap: out")
+eq(L.ItemVerdict(nil), true, "no verdict: fine"); eq(select(2, L.ItemVerdict({ speed = "dead" })), "dead", "dead reason"); eq(select(2, L.ItemVerdict({ sells = "fast", tiny = true })), "tiny", "tiny reason")
+eq(select(2, L.ItemVerdict({})), "unproven", "no sells word")
+
 -- Vendor flips -------------------------------------------------------------
 local flip = L.VendorFlip(50, 300)
 eq(flip.gain, 250, "flip gain")

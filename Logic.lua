@@ -333,6 +333,58 @@ end
 -- Vendor flips
 ---------------------------------------------------------------------------
 
+-- The analyser's verdict on one item (TenMinuteGoblinData.items[id]):
+-- speed "dead", band "crashing", poison, tiny, or no sells word = never a
+-- deal. Returns false, reason when the item is out.
+function L.ItemVerdict(item)
+  if type(item) ~= "table" then return true end
+  if item.speed == "dead" then return false, "dead" end
+  if item.band == "crashing" then return false, "crashing" end
+  if item.poison then return false, "poison" end
+  if item.tiny then return false, "tiny" end
+  if item.sells == nil then return false, "unproven" end
+  return true
+end
+
+-- The Deals page's list: the analyser's rules over the live dips.
+-- opts = { budget (copper, nil = none), showUnproven, item = fn(id) -> data
+-- item or nil, taken = { [id] = true } (items already on the sheet as calls) }.
+-- Per unit over the budget: out. The analyser's verdict: out. Its level /
+-- anchor replaces the raw usual. Slow sellers only under Unproven or when
+-- cheap against the budget (a quarter). Returns kept (ranked), hidden count.
+function L.DealFilter(deals, opts, rules)
+  opts = opts or {}
+  rules = rules or L.Rules
+  local kept, hidden = {}, 0
+  for _, deal in ipairs(deals or {}) do
+    local item = opts.item and opts.item(deal.id) or nil
+    local ok = not (opts.taken and opts.taken[deal.id])
+    if ok and item then
+      ok = L.ItemVerdict(item)
+      local level = tonumber(item.level or item.anchor)
+      if ok and level and level > 0 then
+        deal.usual, deal.rawUsual = level, deal.rawUsual or deal.usual
+        deal.gain = level * L.AH_CUT - deal.now
+        deal.off = 1 - deal.now / level
+        deal.lot = deal.gain * (deal.units or 1)
+        deal.score = deal.lot * L.SellWeight(deal.sells)
+        if deal.gain < rules.minGain or deal.now > level * (1 - rules.discount) then ok = false end
+      end
+    end
+    if ok and type(opts.budget) == "number" and opts.budget > 0 and deal.now > opts.budget then ok = false end
+    if ok and deal.sells == nil and not opts.showUnproven then ok = false end
+    if ok and deal.sells == "slow" and not opts.showUnproven then
+      ok = type(opts.budget) == "number" and opts.budget > 0 and deal.now <= opts.budget * 0.25
+    end
+    if ok then table.insert(kept, deal) else hidden = hidden + 1 end
+  end
+  table.sort(kept, function(a, b)
+    if a.score ~= b.score then return a.score > b.score end
+    return (a.name or "") < (b.name or "")
+  end)
+  return kept, hidden
+end
+
 -- (a) AH buyout below the vendor sell price.
 function L.VendorFlip(now, sellPrice, rules)
   rules = rules or L.Rules

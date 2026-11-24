@@ -114,7 +114,13 @@ TenMinuteGoblinData = {
   budget = copper,
   budgets = {...}, conf = {...}, weights = {...},          -- read through, not used yet
   items = { [itemID] = { usual, now, low, high, q, days, sold, sells = "fast"|"slow", trend,
-                         post, floor, best, risk, held, note } },
+                         post, floor, best, risk, held, note,
+                         name,                       -- shown before the client has the item cached
+                         level | anchor,             -- the analyser's usual: replaces Auctionator's on Deals
+                         speed = "dead" | ..., band = "crashing" | ..., poison = bool, tiny = bool } },
+  -- Deals: an item the analyser calls dead, crashing, poison, tiny or without a sells word is
+  -- never a live deal; nothing over `budget` per unit; slow sellers only under Unproven or
+  -- at <= 25% of the budget; the analyser's buy calls list first. Hidden rows are counted.
   advice = {
     sell = {...}, hold = {...}, buy = {...}, vendor = {...}, craft = {...}, farm = {...},
     learn = {...},                                         -- optional; learn calls may also ride in craft

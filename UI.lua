@@ -261,8 +261,7 @@ end
 local WORD_COLORS = { Post = S.GREEN, Hold = { 0.94, 0.75, 0.38 }, Vendor = S.GREY, Make = S.GREEN, Wait = { 0.94, 0.75, 0.38 }, Skip = S.DIM, Fast = S.GREEN, Slow = { 0.94, 0.75, 0.38 }, ["?"] = S.DIM }
 
 local function ItemIcon(itemID, fallback)
-  local _, _, _, icon = G.Item(itemID)
-  return icon or fallback or ICONS .. "INV_Misc_QuestionMark"
+  return G.ItemIcon(itemID) or fallback or ICONS .. "INV_Misc_QuestionMark"
 end
 
 local function Open(name)
@@ -305,8 +304,11 @@ end
 
 local function DealModel(deal)
   local word, color = SellsWord(deal.sells)
+  -- the name at render time: the scan ran before the client had it
+  local name = G.ItemName(deal.id, deal.suffix) or deal.name
+  deal.name = name
   return {
-    icon = ItemIcon(deal.id), name = deal.name,
+    icon = ItemIcon(deal.id), name = name,
     sub = math.floor(deal.off * 100 + 0.5) .. "% under usual  \194\183  " .. deal.units .. " listed  \194\183  " .. L.Gain(deal.gain) .. " each",
     word = word, wordColor = color,
     a = L.MoneyColor(deal.now), aLabel = "Now", b = L.MoneyColor(deal.usual), bLabel = "Usual",
@@ -534,16 +536,30 @@ end
 -- Deals, Vendor, Ledger, Money
 ---------------------------------------------------------------------------
 
+-- The analyser's buy calls first, then the live dips that pass its rules.
 function UI.DealsView(page)
   local results = G.scan.results
   local rows = {}
-  local deals = results and L.RankDeals(results.deals, G.db.settings.showUnproven) or {}
+  local raw = P.env.data()
+  local budget = type(raw) == "table" and tonumber(raw.budget) or nil
+  local taken = {}
+  local mine = G.Calls()
+  for _, call in ipairs(mine) do
+    if call.key == "buy" and call.done == nil and call.id then
+      taken[call.id] = true
+      table.insert(rows, CallModel(call))
+    end
+  end
+  local deals, hidden = L.DealFilter(results and results.deals or {}, {
+    budget = budget, showUnproven = G.db.settings.showUnproven, taken = taken,
+    item = function(id) return (P.DataItem(id)) end,
+  }, G.Rules())
   for _, deal in ipairs(deals) do table.insert(rows, DealModel(deal)) end
   local right = P.SourceText()
-  local raw = P.env.data()
-  if type(raw) == "table" and type(raw.budget) == "number" then right = "Budget " .. L.Money(raw.budget) .. "  \194\183  " .. right end
-  local empty, action = ScanEmpty(G.scan.running and "Looking\226\128\166" or "No deals today")
-  return { title = "Deals", rows = rows, right = right, empty = empty, action = action }
+  if budget then right = "Budget " .. L.Money(budget) .. "  \194\183  " .. right end
+  local status = hidden > 0 and (hidden .. " hidden") or nil
+  local empty, action = ScanEmpty(G.scan.running and "Looking\226\128\166" or (hidden > 0 and "No safe buy" or "No deals today"))
+  return { title = "Deals", rows = rows, right = right, status = status, empty = empty, action = action }
 end
 
 function UI.VendorView(page)
