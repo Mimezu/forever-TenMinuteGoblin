@@ -22,6 +22,7 @@ P.env = {
   ahOpen = function() return false end,
   sales = function() return nil end,        -- own sales: { [itemID] = { c, m, last, price } }
   sellPrice = function() return nil end,    -- vendor sell price of an item (GetItemInfo)
+  vendorCost = function() return nil end,   -- a merchant's real unit price he saw (captures)
 }
 
 local function call(fn, ...)
@@ -224,6 +225,8 @@ function P.LastScan()
 end
 
 function P.VendorCost(itemID)
+  local seen = P.env.vendorCost(itemID)
+  if type(seen) == "number" and seen > 0 then return seen end
   local A = P.env.auctionator()
   local api = A and A.API and A.API.v1
   if type(itemID) ~= "number" or not api then return nil end

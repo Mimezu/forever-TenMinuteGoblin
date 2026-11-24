@@ -333,6 +333,94 @@ function G.StartScan()
   return false
 end
 
+---------------------------------------------------------------------------
+-- Live tiers: the cheapest listings of the few items on the buy sheet,
+-- asked one by one with SendSearchQuery (throttle-aware, never while the
+-- player's own search runs, re-sent when the house drops it). Never a
+-- whole-house scan.
+---------------------------------------------------------------------------
+G.tiers = {}            -- itemID -> { list = tiers, at = time, basis }
+local tierQueue, tierBusy, tierSentAt, ownSearch = {}, nil, 0, false
+local playerSearchAt = 0
+local TIER_MAX, TIER_GAP = 20, 1.2
+
+local function TierItem(itemID)
+  return C_AuctionHouse and C_AuctionHouse.MakeItemKey and Safe(C_AuctionHouse.MakeItemKey, itemID) or nil
+end
+
+local function TierNext()
+  if tierBusy or not AHOpen() then return end
+  if (GetTime() - playerSearchAt) < 8 then C_Timer.After(2, TierNext) return end
+  if C_AuctionHouse.IsThrottledMessageSystemReady and Safe(C_AuctionHouse.IsThrottledMessageSystemReady) == false then
+    C_Timer.After(1, TierNext) return
+  end
+  local itemID = table.remove(tierQueue, 1)
+  if not itemID then return end
+  local key = TierItem(itemID)
+  if not (key and C_AuctionHouse.SendSearchQuery) then return TierNext() end
+  tierBusy, tierSentAt = itemID, GetTime()
+  ownSearch = true
+  local ok = pcall(C_AuctionHouse.SendSearchQuery, key, {}, false)
+  ownSearch = false
+  if not ok then tierBusy = nil; C_Timer.After(TIER_GAP, TierNext) end
+  -- a reply that never comes: move on
+  C_Timer.After(6, function() if tierBusy == itemID and GetTime() - tierSentAt >= 6 then tierBusy = nil; TierNext() end end)
+end
+
+local function TierStore(itemID, results)
+  local tiers = L.Tiers(results)
+  G.tiers[itemID] = { list = tiers, at = Now(), basis = L.TierBasis(tiers) }
+  if tierBusy == itemID then tierBusy = nil end
+  G.Changed("prices")
+  C_Timer.After(TIER_GAP, TierNext)
+end
+
+function G.TierResults(itemID)
+  if not (C_AuctionHouse and C_AuctionHouse.GetNumCommoditySearchResults) then return end
+  local results = {}
+  local n = Safe(C_AuctionHouse.GetNumCommoditySearchResults, itemID) or 0
+  if n > 0 then
+    for i = 1, n do
+      local r = Safe(C_AuctionHouse.GetCommoditySearchResultInfo, itemID, i)
+      if type(r) == "table" and r.unitPrice then table.insert(results, { unit = r.unitPrice, qty = r.quantity or 1 }) end
+    end
+  else
+    local key = TierItem(itemID)
+    local m = key and C_AuctionHouse.GetNumItemSearchResults and Safe(C_AuctionHouse.GetNumItemSearchResults, key) or 0
+    for i = 1, m do
+      local r = Safe(C_AuctionHouse.GetItemSearchResultInfo, key, i)
+      if type(r) == "table" and r.buyoutAmount and r.buyoutAmount > 0 then
+        table.insert(results, { unit = math.floor(r.buyoutAmount / (r.quantity or 1)), qty = r.quantity or 1 })
+      end
+    end
+  end
+  TierStore(itemID, results)
+end
+
+-- The items worth live tiers: open buy calls (at most 20), oldest tiers first.
+function G.FetchTiers()
+  if not AHOpen() then return end
+  local mine = G.Calls()
+  local wanted = {}
+  for _, call in ipairs(mine) do
+    if call.act == "buy" and call.done == nil and call.id and #wanted < TIER_MAX then
+      local have = G.tiers[call.id]
+      if not have or (Now() - have.at) > 120 then table.insert(wanted, call.id) end
+    end
+  end
+  tierQueue = wanted
+  TierNext()
+end
+
+local function HookPlayerSearch()
+  if not (C_AuctionHouse and hooksecurefunc) then return end
+  for _, name in ipairs({ "SendBrowseQuery", "SendSearchQuery", "SearchForFavorites", "SearchForItemKeys", "ReplicateItems" }) do
+    if type(C_AuctionHouse[name]) == "function" then
+      hooksecurefunc(C_AuctionHouse, name, function() if not ownSearch then playerSearchAt = GetTime() end end)
+    end
+  end
+end
+
 local function HookAuctionator()
   local api = Auctionator and Auctionator.API and Auctionator.API.v1
   if api and api.RegisterForDBUpdate then
@@ -390,15 +478,32 @@ local function SnapshotBagsSoon()
   C_Timer.After(3, G.SnapshotBags)
 end
 
+-- Forever's bank is tabs: C_Bank.FetchPurchasedBankTabIDs (character 6..14,
+-- account 15..23), the keyring at -1; the classic container ids as the
+-- fallback when the call is missing.
+local function BankTabs()
+  local tabs = {}
+  if C_Bank and C_Bank.FetchPurchasedBankTabIDs and Enum and Enum.BankType then
+    for _, kind in ipairs({ Enum.BankType.Character, Enum.BankType.Account }) do
+      if kind ~= nil then
+        local ids = Safe(C_Bank.FetchPurchasedBankTabIDs, kind)
+        for _, id in ipairs(type(ids) == "table" and ids or {}) do table.insert(tabs, id) end
+      end
+    end
+  end
+  if #tabs == 0 then
+    local first = (NUM_BAG_SLOTS or 4) + 1
+    table.insert(tabs, BANK_CONTAINER or -1)
+    for bag = first, first + (NUM_BANKBAGSLOTS or 6) - 1 do table.insert(tabs, bag) end
+    if Enum and Enum.BagIndex and Enum.BagIndex.Reagentbank then table.insert(tabs, Enum.BagIndex.Reagentbank) end
+  end
+  table.insert(tabs, (Enum and Enum.BagIndex and Enum.BagIndex.Keyring) or -1)
+  return tabs
+end
+
 function G.SnapshotBank()
   local bank = {}
-  local bankBag = BANK_CONTAINER or (Enum and Enum.BagIndex and Enum.BagIndex.Bank) or -1
-  ReadBags(bankBag, bankBag, bank)
-  local first = (NUM_BAG_SLOTS or 4) + 1
-  ReadBags(first, first + (NUM_BANKBAGSLOTS or 6) - 1, bank)
-  if Enum and Enum.BagIndex and Enum.BagIndex.Reagentbank then
-    ReadBags(Enum.BagIndex.Reagentbank, Enum.BagIndex.Reagentbank, bank)
-  end
+  for _, bag in ipairs(BankTabs()) do ReadBags(bag, bag, bank) end
   me.inventory.bank = bank
   me.inventory.updated.bank = Now()
   G.Changed("inventory")
@@ -414,6 +519,13 @@ function G.SnapshotMailItems()
   end
   me.inventory.mail = mail
   me.inventory.updated.mail = Now()
+end
+
+-- Bought at the house: it is his the moment he buys it, on its way by mail.
+function G.MailBound(itemID, qty)
+  if type(itemID) ~= "number" then return end
+  me.inventory.mail[itemID] = (me.inventory.mail[itemID] or 0) + ((type(qty) == "number" and qty > 0) and qty or 1)
+  G.Changed("inventory")
 end
 
 -- Durations this client offers (Auctionator's constants: 2 / 8 / 24 h here).
@@ -568,6 +680,27 @@ function G.Holdings(itemID)
   end
   return total
 end
+
+-- What he can lay hands on: bags, bank and mail of every character (not
+-- what sits on the house).
+function G.Reachable(itemID)
+  local total = 0
+  for _, rec in pairs(db.chars) do
+    total = total + L.Holdings(rec.inventory, itemID, true)
+  end
+  return total
+end
+
+-- A merchant's real unit price from his own visits (the newest capture).
+function G.MerchantCost(itemID)
+  local best, bestAt
+  for _, merchant in pairs(db.merchants) do
+    local entry = merchant.items and merchant.items[itemID]
+    if entry and entry.cost and (bestAt == nil or (merchant.seen or 0) > bestAt) then best, bestAt = entry.cost, merchant.seen or 0 end
+  end
+  return best
+end
+P.env.vendorCost = function(itemID) return G.MerchantCost(itemID) end
 
 ---------------------------------------------------------------------------
 -- Professions, zones, trainers (this character)
@@ -1077,7 +1210,7 @@ local function OthersSkill()
   return false
 end
 
-local function CaptureModern(book)
+local function CaptureModern(book, skillNow)
   local T = C_TradeSkillUI
   if not (T and T.GetAllRecipeIDs and T.GetRecipeSchematic) then return false end
   local ids = Safe(T.GetAllRecipeIDs)
@@ -1099,9 +1232,11 @@ local function CaptureModern(book)
         local diff = info.relativeDifficulty
         local teaching = diff ~= nil and (diff == (Enum and Enum.TradeskillRelativeDifficulty and Enum.TradeskillRelativeDifficulty.Optimal or 0)
           or diff == (Enum and Enum.TradeskillRelativeDifficulty and Enum.TradeskillRelativeDifficulty.Medium or 1))
+        local cooldown = T.GetRecipeCooldown and Safe(T.GetRecipeCooldown, recipeID)
         book[tostring(recipeID)] = {
           name = info.name or schematic.name, out = schematic.outputItemID, icon = info.icon or schematic.icon,
           n = schematic.quantityMin or 1, r = reagents, t = Now(), skill = teaching or nil,
+          diff = type(diff) == "number" and diff or nil, at = skillNow, cd = (type(cooldown) == "number" and cooldown > 0) and cooldown or nil,
         }
         any = true
       end
@@ -1140,7 +1275,7 @@ function G.CaptureRecipes()
   local profession, skill, max = Profession()
   if not profession then return end
   local book = {}
-  if not CaptureModern(book) and not CaptureClassic(book) then return end
+  if not CaptureModern(book, skill) and not CaptureClassic(book) then return end
   if next(book) then
     me.recipes[profession] = book
     me.professions[profession] = { skill = skill, max = max, t = Now() }
@@ -1165,7 +1300,7 @@ function G.LedgerRows(profession)
         for recipeKey, recipe in pairs(book) do
           local result = L.RecipeProfit(recipe, P.Price, rules, G.Holdings)
           result.key, result.profession, result.who = recipeKey, prof, (key ~= myKey) and (rec.name or key) or nil
-          result.name, result.icon, result.out, result.n, result.recipe = recipe.name, recipe.icon, recipe.out, recipe.n, recipe
+          result.name, result.icon, result.out, result.n, result.recipe, result.diff = recipe.name, recipe.icon, recipe.out, recipe.n, recipe, recipe.diff
           table.insert(rows, result)
         end
       end
@@ -1365,6 +1500,26 @@ function G.Calls()
     return { floor = floor, held = G.Holdings(call.id), sellPrice = G.SellPrice(call.id), rules = G.Rules() }
   end)
   G.hiddenCrafts = (hiddenCrafts or 0) + (hiddenLive or 0)
+  -- buy calls ask for what he still needs after the stock he can reach, and
+  -- are priced by the live tiers when the house gave them
+  local keptNeed = {}
+  for _, call in ipairs(mine) do
+    if call.act == "buy" and call.done == nil and call.id and not call.live then
+      local have = G.Reachable(call.id)
+      if have > 0 and type(call.qty) == "number" then
+        call.have = have
+        call.qty = L.Need(call.qty, have)
+      end
+      local tiers = G.tiers[call.id]
+      if tiers and type(call.price) == "number" then
+        local units, cost, avg = L.TierBuy(tiers.list, call.qty or 1, call.price)
+        call.listed, call.tierCost, call.tierUnit = units, cost, avg
+        if units > 0 and call.qty and units < call.qty then call.qty = units end
+      end
+    end
+    if not (call.act == "buy" and call.done == nil and call.qty == 0) then table.insert(keptNeed, call) else G.hiddenCrafts = G.hiddenCrafts + 1 end
+  end
+  mine = keptNeed
   mine = L.MergeVisits(mine)
   -- what is still to buy at each seller, capped by the stock he saw there
   for _, call in ipairs(mine) do
@@ -1865,6 +2020,7 @@ function handlers.PLAYER_LOGIN()
   HookMoneySources()
   HookPosting()
   HookBuying()
+  HookPlayerSearch()
   HookTooltips()
   G.SnapshotBags()
   G.SnapshotCharacter()
@@ -1933,10 +2089,22 @@ end
 function handlers.TRAINER_UPDATE() C_Timer.After(0.5, G.CaptureTrainer) end
 function handlers.TRAINER_CLOSED() ctx.trainer = false end
 
+function handlers.COMMODITY_SEARCH_RESULTS_UPDATED(itemID)
+  if tierBusy == itemID then G.TierResults(itemID) end
+end
+function handlers.ITEM_SEARCH_RESULTS_UPDATED(itemKey)
+  local id = type(itemKey) == "table" and itemKey.itemID or nil
+  if id and tierBusy == id then G.TierResults(id) end
+end
+function handlers.AUCTION_HOUSE_THROTTLED_MESSAGE_DROPPED()
+  if tierBusy then table.insert(tierQueue, 1, tierBusy); tierBusy = nil; C_Timer.After(3, TierNext) end
+end
 function handlers.AUCTION_HOUSE_SHOW()
   ctx.ah = true
   AHButton()
   P.Invalidate()
+  G.tiers = {}
+  C_Timer.After(4, G.FetchTiers)
   C_Timer.After(1.5, QueryOwned)
   G.Changed("prices")
 end
@@ -1958,6 +2126,7 @@ function handlers.COMMODITY_PRICE_UPDATED(_, total) ctx.commodityTotal = tonumbe
 function handlers.COMMODITY_PURCHASED(itemID, quantity)
   ctx.ahEvent, ctx.ahEventAt = "buy", GetTime()
   G.CompleteBuy(itemID, quantity, ctx.commodityTotal, false)
+  G.MailBound(itemID, quantity)
   ctx.commodityTotal = nil
 end
 -- AUCTION_HOUSE_PURCHASE_COMPLETED(auctionID): an item bought outright; the

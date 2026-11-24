@@ -744,17 +744,81 @@ end
 
 local SIGNAL_ORDER = { Make = 1, ["Skill-up"] = 2, Wait = 3, Skip = 4 }
 
--- rows: { signal, profit, name }. Make first, then by profit.
+-- rows: { signal, profit, name, diff, cost }. Make first by profit; then
+-- Skill-up by colour (orange 0 before yellow 1), the cheapest craft first.
 function L.RankRecipes(rows)
   table.sort(rows, function(a, b)
     local sa, sb = SIGNAL_ORDER[a.signal] or 9, SIGNAL_ORDER[b.signal] or 9
     if sa ~= sb then return sa < sb end
+    if a.signal == "Skill-up" then
+      local da, dbb = tonumber(a.diff) or 9, tonumber(b.diff) or 9
+      if da ~= dbb then return da < dbb end
+      if (a.cost or 0) ~= (b.cost or 0) then return (a.cost or 0) < (b.cost or 0) end
+    end
     if (a.profit or -math.huge) ~= (b.profit or -math.huge) then
       return (a.profit or -math.huge) > (b.profit or -math.huge)
     end
     return (a.name or "") < (b.name or "")
   end)
   return rows
+end
+
+---------------------------------------------------------------------------
+-- Live tiers: the cheapest listings of one item, read at the house
+---------------------------------------------------------------------------
+
+-- results: list of { unit, qty } in any order -> tiers sorted by unit, with
+-- a running total (cum).
+function L.Tiers(results)
+  local tiers = {}
+  for _, r in ipairs(results or {}) do
+    if type(r.unit) == "number" and r.unit > 0 and (r.qty or 1) > 0 then
+      table.insert(tiers, { unit = r.unit, qty = r.qty or 1 })
+    end
+  end
+  table.sort(tiers, function(a, b) return a.unit < b.unit end)
+  local cum = 0
+  for _, t in ipairs(tiers) do
+    cum = cum + t.qty
+    t.cum = cum
+  end
+  return tiers
+end
+
+-- Buying `want` units at or under `maxUnit` by walking the tiers: units
+-- (capped at what is listed), total cost, average unit. Nothing under the
+-- max: 0 units.
+function L.TierBuy(tiers, want, maxUnit)
+  local units, cost = 0, 0
+  for _, t in ipairs(tiers or {}) do
+    if units >= want then break end
+    if maxUnit and t.unit > maxUnit then break end
+    local take = math.min(t.qty, want - units)
+    units, cost = units + take, cost + take * t.unit
+  end
+  return units, cost, units > 0 and math.floor(cost / units) or nil
+end
+
+-- A bait-proof live basis: the mean of the five cheapest units, any unit
+-- under half their median dropped (a single 1c listing is not the price).
+function L.TierBasis(tiers)
+  local units = {}
+  for _, t in ipairs(tiers or {}) do
+    for _ = 1, math.min(t.qty, 5 - #units) do table.insert(units, t.unit) end
+    if #units >= 5 then break end
+  end
+  if #units == 0 then return nil end
+  local median = L.Median(units)
+  local sum, n = 0, 0
+  for _, u in ipairs(units) do
+    if u >= median / 2 then sum, n = sum + u, n + 1 end
+  end
+  return n > 0 and math.floor(sum / n) or nil
+end
+
+-- What he still needs after what he can reach (bags, bank, mail, alts).
+function L.Need(qty, reachable)
+  return math.max(0, (tonumber(qty) or 0) - (tonumber(reachable) or 0))
 end
 
 ---------------------------------------------------------------------------
@@ -1805,7 +1869,7 @@ end
 ---------------------------------------------------------------------------
 
 -- Total of one item over the snapshot's places.
-function L.Holdings(inventory, itemID)
+function L.Holdings(inventory, itemID, noAuctions)
   if type(inventory) ~= "table" then
     return 0
   end
@@ -1817,7 +1881,7 @@ function L.Holdings(inventory, itemID)
     end
   end
   local auctions = inventory.auctions
-  if type(auctions) == "table" and type(auctions[itemID]) == "table" then
+  if not noAuctions and type(auctions) == "table" and type(auctions[itemID]) == "table" then
     total = total + (auctions[itemID].n or 0)
   end
   return total

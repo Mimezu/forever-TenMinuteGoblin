@@ -35,6 +35,8 @@ TenMinuteGoblinDB = {
             name, icon, out = itemID, n = made per craft,
             r = { { id = itemID, q = n }, ... }, t = captured,
             skill = true | nil,      -- still teaching (orange / yellow) when captured
+            diff = 0..3 | nil,       -- relativeDifficulty at capture (0 orange, 1 yellow, 2 green, 3 grey)
+            at = skill level at capture, cd = seconds of cooldown left at capture | nil,
           },
         },
       },
@@ -42,7 +44,8 @@ TenMinuteGoblinDB = {
         [npcID] = { name, map, seen, services = {
           [serviceName] = { kind = "available"|"unavailable"|"used", cost, skill, level, item = itemID|nil } } },
       },
-      inventory = {
+      inventory = {                 -- bank = Forever's bank tabs (C_Bank.FetchPurchasedBankTabIDs) + keyring;
+                                    -- mail also counts house purchases the moment they are bought
         bags = { [itemID] = count }, bank = { [itemID] = count }, mail = { [itemID] = count },
         auctions = { [itemID] = { n = count, price = unit buyout } },
         greens = { ["gr:ID:suffix"] = count },   -- bag greens by Auctionator key
@@ -170,6 +173,10 @@ A row of an advice list (a call):
 `{ call = id, act, id = itemID, recipe, name, qty, price, until, tier = 1|2|3, mins, gain,
 why, note, who = charKey, where = "AH" | vendor and zone, hold = "sell later", from = buy callId }`.
 `act`: buy, post, hold, craft, visit, farm, vendor, learn ("Get"), mail ("Send"). Missing
+A buy call asks for qty minus what he can reach (bags, bank, mail of every character; not the
+house); at the house the live tiers of the open buy calls (SendSearchQuery per item, at most 20,
+throttle-aware) price and cap it ("Have 8", "12 listed under the max" in the tooltip). A merchant
+unit price he saw himself beats the vendor cache. Ledger Skill-up rows order orange, yellow, cheapest.
 `act` means the list's verb; missing `tier` means 1 (a visit is always at least tier 2). A visit
 row names what to buy (`name`/`id`, `qty`, `price`, or `items = { { id, name, qty, price } }`);
 several visit calls at one `npc` show as one row ("Buy 3 items at Hagrus"), Done closes them all.

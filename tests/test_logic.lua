@@ -157,6 +157,22 @@ local merged = L.MergeVisits({ { act = "visit", npc = 3, call = "h1", id = 1, na
 eq(#merged, 3, "two Hagrus rows become one"); eq(#merged[1].items, 2, "both items listed"); eq(merged[1].gain, 1200, "gain summed"); eq(merged[1].merged[2], "h2", "the merged call ids kept")
 eq(L.Sentence(merged[1], "Thread"), "Buy 2 items", "the merged row counts its items")
 
+-- 0.5.0: live tiers, needs after reachable stock, skill-up ordering
+local tiers = L.Tiers({ { unit = 1400, qty = 20 }, { unit = 1, qty = 1 }, { unit = 1350, qty = 5 }, { unit = 1500, qty = 100 } })
+eq(tiers[1].unit, 1, "sorted by unit"); eq(tiers[3].cum, 26, "running total")
+local units, cost, avg = L.TierBuy(tiers, 10, 1400)
+eq(units, 10, "ten bought"); eq(cost, 1 + 5 * 1350 + 4 * 1400, "walking the tiers"); eq(avg, math.floor(cost / 10), "average unit")
+eq(L.TierBuy(tiers, 200, 1400), 26, "capped at what is listed under the max")
+eq(L.TierBuy(tiers, 5, 500), 1, "only the bait unit under 5s")
+eq(L.TierBuy({}, 5, 500), 0, "nothing listed")
+eq(L.TierBasis(tiers), 1350, "the five cheapest without the 1c bait (four at 13s50 remain)")
+eq(L.TierBasis(L.Tiers({ { unit = 100, qty = 3 } })), 100, "a thin market: what there is"); eq(L.TierBasis({}), nil, "no listings")
+eq(L.Need(20, 8), 12, "need after stock"); eq(L.Need(5, 9), 0, "nothing needed"); eq(L.Need(nil, 1), 0, "no quantity")
+eq(L.Holdings({ bags = { [1] = 2 }, auctions = { [1] = { n = 5 } } }, 1), 7, "holdings with auctions"); eq(L.Holdings({ bags = { [1] = 2 }, auctions = { [1] = { n = 5 } } }, 1, true), 2, "reachable: auctions left out")
+local ranked = L.RankRecipes({ { signal = "Skill-up", diff = 1, cost = 100, name = "yellow cheap" }, { signal = "Skill-up", diff = 0, cost = 900, name = "orange" },
+  { signal = "Make", profit = 50, name = "make" }, { signal = "Skill-up", diff = 1, cost = 50, name = "yellow cheaper" } })
+eq(ranked[1].name, "make", "Make first"); eq(ranked[2].name, "orange", "orange before yellow"); eq(ranked[3].name, "yellow cheaper", "the cheaper yellow first")
+
 -- 0.4.3: bought units come off a visit's count
 local now = 1700000000
 local vo = {}
@@ -280,6 +296,22 @@ local merged = L.MergeVisits({ { act = "visit", npc = 3, call = "h1", id = 1, na
   { act = "buy", call = "b" }, { act = "visit", npc = 3, call = "h2", id = 2, name = "Dye", qty = 5, price = 500, gain = 700 }, { act = "visit", npc = 9, call = "k" } })
 eq(#merged, 3, "two Hagrus rows become one"); eq(#merged[1].items, 2, "both items listed"); eq(merged[1].gain, 1200, "gain summed"); eq(merged[1].merged[2], "h2", "the merged call ids kept")
 eq(L.Sentence(merged[1], "Thread"), "Buy 2 items", "the merged row counts its items")
+
+-- 0.5.0: live tiers, needs after reachable stock, skill-up ordering
+local tiers = L.Tiers({ { unit = 1400, qty = 20 }, { unit = 1, qty = 1 }, { unit = 1350, qty = 5 }, { unit = 1500, qty = 100 } })
+eq(tiers[1].unit, 1, "sorted by unit"); eq(tiers[3].cum, 26, "running total")
+local units, cost, avg = L.TierBuy(tiers, 10, 1400)
+eq(units, 10, "ten bought"); eq(cost, 1 + 5 * 1350 + 4 * 1400, "walking the tiers"); eq(avg, math.floor(cost / 10), "average unit")
+eq(L.TierBuy(tiers, 200, 1400), 26, "capped at what is listed under the max")
+eq(L.TierBuy(tiers, 5, 500), 1, "only the bait unit under 5s")
+eq(L.TierBuy({}, 5, 500), 0, "nothing listed")
+eq(L.TierBasis(tiers), 1350, "the five cheapest without the 1c bait (four at 13s50 remain)")
+eq(L.TierBasis(L.Tiers({ { unit = 100, qty = 3 } })), 100, "a thin market: what there is"); eq(L.TierBasis({}), nil, "no listings")
+eq(L.Need(20, 8), 12, "need after stock"); eq(L.Need(5, 9), 0, "nothing needed"); eq(L.Need(nil, 1), 0, "no quantity")
+eq(L.Holdings({ bags = { [1] = 2 }, auctions = { [1] = { n = 5 } } }, 1), 7, "holdings with auctions"); eq(L.Holdings({ bags = { [1] = 2 }, auctions = { [1] = { n = 5 } } }, 1, true), 2, "reachable: auctions left out")
+local ranked = L.RankRecipes({ { signal = "Skill-up", diff = 1, cost = 100, name = "yellow cheap" }, { signal = "Skill-up", diff = 0, cost = 900, name = "orange" },
+  { signal = "Make", profit = 50, name = "make" }, { signal = "Skill-up", diff = 1, cost = 50, name = "yellow cheaper" } })
+eq(ranked[1].name, "make", "Make first"); eq(ranked[2].name, "orange", "orange before yellow"); eq(ranked[3].name, "yellow cheaper", "the cheaper yellow first")
 
 -- 0.4.3: bought units come off a visit's count
 local now = 1700000000

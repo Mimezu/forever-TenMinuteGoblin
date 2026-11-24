@@ -404,6 +404,8 @@ local function CallModel(call)
   end
   local tipParts = {}
   if call.price then table.insert(tipParts, (call.act == "buy" and "Max " or "Price ") .. L.Money(call.price)) end
+  if call.have then table.insert(tipParts, "Have " .. call.have) end
+  if call.listed then table.insert(tipParts, call.listed .. " listed under the max" .. (call.tierUnit and (" \194\183 avg " .. L.Money(call.tierUnit)) or "")) end
   local flipNote = L.FlipNote(call, fc)
   if flipNote then table.insert(tipParts, flipNote) end
   if call.note and call.note ~= sub then table.insert(tipParts, call.note) end
