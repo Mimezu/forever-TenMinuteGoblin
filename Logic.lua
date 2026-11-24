@@ -50,6 +50,10 @@ function L.RulesFrom(given)
       if type(v) == "number" then
         if ours == "discount" and v > 0.5 and v <= 1 then v = 1 - v end -- buyRatio 0.65 = 35% under
         rules[ours] = v
+      elseif (k == "deposit" or k == "depositRates") and type(v) == "table" then
+        local rates = {}
+        for h, r in pairs(v) do if tonumber(h) and tonumber(r) then rates[tonumber(h)] = tonumber(r) end end
+        if next(rates) then rules.deposit = rates end
       end
     end
   end
@@ -547,13 +551,29 @@ function L.Deposit(sellPrice)
   return math.floor(sellPrice * L.DEPOSIT_RATE)
 end
 
--- Estimated deposit of a post: the 12 h rate scaled to its hours (2 h: a
--- sixth, 24 h: double), over the units posted.
-function L.PostDeposit(sellPrice, qty, hours)
-  local base = L.Deposit(sellPrice) * math.max(1, tonumber(qty) or 1)
-  local h = tonumber(hours) or 12
-  if h <= 0 then h = 12 end
-  return math.floor(base * h / 12)
+-- Deposit rates by duration, measured on this house (41 exact posts):
+-- 5% of the vendor price at 2 h, 20% at 8 h; 60% at 24 h assumed. The
+-- analyser may send its own as rules.deposit = { [2] = 0.05, ... }.
+L.DEPOSIT_RATES = { [2] = 0.05, [8] = 0.20, [24] = 0.60 }
+function L.DepositRate(hours, rules)
+  local h = tonumber(hours) or 24
+  local table_ = rules and type(rules.deposit) == "table" and rules.deposit or L.DEPOSIT_RATES
+  local rate = table_[h] or table_[tostring(h)]
+  if rate then return rate end
+  -- an unknown duration: scale the nearest known
+  local nearest, nearestH
+  for kh, r in pairs(table_) do
+    local n = tonumber(kh)
+    if n and (nearestH == nil or math.abs(n - h) < math.abs(nearestH - h)) then nearest, nearestH = r, n end
+  end
+  if nearest and nearestH and nearestH > 0 then return nearest * h / nearestH end
+  return L.DEPOSIT_RATE * h / 12
+end
+
+-- Estimated deposit of a post over the units posted.
+function L.PostDeposit(sellPrice, qty, hours, rules)
+  if type(sellPrice) ~= "number" or sellPrice <= 0 then return 0 end
+  return math.floor(sellPrice * L.DepositRate(hours, rules) * math.max(1, tonumber(qty) or 1))
 end
 
 -- (b) Merchant item worth buying to resell. item = { cost, usual, sells,
@@ -1193,7 +1213,7 @@ function L.Reprice(call, live, opts)
       call.analyserPrice = call.analyserPrice or call.price
       call.price = price
     end
-    call.gain = math.floor(price * qty * L.AH_CUT - L.PostDeposit(opts.sellPrice, qty, 24))
+    call.gain = math.floor(price * qty * L.AH_CUT - L.PostDeposit(opts.sellPrice, qty, opts.hours or 8, rules))
     call.live, call.liveAt = true, live.at
     return call
   elseif act == "buy" then

@@ -285,29 +285,93 @@ end
 -- A sale of `count` units of an item: the open post nearest the unit price
 -- takes them (soldQty, got, net summed) and closes only when every unit is
 -- gone. Returns the post and whether it closed.
+-- A sale of `count` units of an item: the post it fits (open or gone, with
+-- units left, the unit price nearest the sale's) takes them; it closes when
+-- every unit is gone and never over-fills: units beyond its quantity flow
+-- to the next post, and the rest are dropped. Returns the first post and
+-- whether it closed.
 function M.PostSale(posts, itemID, count, now, extra)
   count = (type(count) == "number" and count > 0) and count or 1
-  local best
+  local unit = extra and extra.unit
+  local candidates = {}
   for _, p in ipairs(posts or {}) do
-    if p.item == itemID and p.state == nil then
-      if best == nil or (extra and extra.unit and p.unit and math.abs(p.unit - extra.unit) < math.abs((best.unit or 0) - extra.unit))
-          or (not (extra and extra.unit) and (p.t or 0) < (best.t or 0)) then
-        best = p
-      end
+    if p.item == itemID and M.PostOpen(p) and ((p.qty or 1) - (p.soldQty or 0)) > 0 then
+      table.insert(candidates, p)
     end
   end
-  if not best then return nil, false end
-  best.soldQty = (best.soldQty or 0) + count
-  for k, v in pairs(extra or {}) do
-    if k == "got" or k == "net" or k == "dep" then best[k] = (best[k] or 0) + v
-    elseif k ~= "unit" then best[k] = v end
+  if #candidates == 0 then return nil, false end
+  table.sort(candidates, function(a, b)
+    local fitA, fitB = ((a.qty or 1) - (a.soldQty or 0)) >= count, ((b.qty or 1) - (b.soldQty or 0)) >= count
+    if fitA ~= fitB then return fitA end
+    if unit and a.unit and b.unit and a.unit ~= b.unit then return math.abs(a.unit - unit) < math.abs(b.unit - unit) end
+    return (a.t or 0) < (b.t or 0)
+  end)
+  local first, firstClosed, left = nil, false, count
+  for _, p in ipairs(candidates) do
+    if left <= 0 then break end
+    local room = (p.qty or 1) - (p.soldQty or 0)
+    local take = math.min(room, left)
+    local share = take / count
+    p.soldQty = (p.soldQty or 0) + take
+    for k, v in pairs(extra or {}) do
+      if k == "got" or k == "net" or k == "dep" then p[k] = (p[k] or 0) + math.floor(v * share + 0.5)
+      elseif k ~= "unit" then p[k] = v end
+    end
+    p.unit = p.unit or unit
+    local closed = p.soldQty >= (p.qty or 1)
+    if closed then p.state, p.e = "sold", now end
+    if not first then first, firstClosed = p, closed end
+    left = left - take
   end
-  best.unit = best.unit or (extra and extra.unit)
-  local closed = best.soldQty >= (best.qty or 1)
-  if closed then
-    best.state, best.e = "sold", now
+  return first, firstClosed
+end
+
+-- A post still waiting for its outcome: open, or gone from the owned list
+-- without a word yet (this client fires AUCTION_CANCELED for any auction
+-- leaving the list: sales and expiries too).
+function M.PostOpen(p)
+  return type(p) == "table" and (p.state == nil or p.state == "gone")
+end
+
+-- The auction left the owned list: nothing is known yet; the sale or expiry
+-- mail will say. Returns the post or nil.
+function M.PostGone(posts, auctionID, now)
+  for _, p in ipairs(posts or {}) do
+    if p.id == auctionID and p.state == nil then
+      p.state, p.gone = "gone", now
+      return p
+    end
   end
-  return best, closed
+  return nil
+end
+
+-- The player cancelled it (the CancelAuction call): a real cancel.
+function M.PostCancelled(posts, auctionID, now)
+  for _, p in ipairs(posts or {}) do
+    if p.id == auctionID and M.PostOpen(p) then
+      p.state, p.e = "cancelled", now
+      return p
+    end
+  end
+  return nil
+end
+
+-- An expiry mail matches the post whose duration ended nearest the mail's
+-- time (start + hours), the quantity returned breaking ties.
+function M.PostExpire(posts, itemID, now, qty)
+  local best, bestGap
+  for _, p in ipairs(posts or {}) do
+    if p.item == itemID and M.PostOpen(p) then
+      local ends = (p.t or 0) + (tonumber(p.dur) or 24) * 3600
+      local gap = math.abs(now - ends)
+      if qty and (p.qty or 1) ~= qty then gap = gap + 6 * 3600 end
+      if best == nil or gap < bestGap then best, bestGap = p, gap end
+    end
+  end
+  if best then
+    best.state, best.e, best.back = "expired", now, qty
+  end
+  return best
 end
 
 -- The owned list shows fewer units than were posted: the rest sold.
@@ -328,7 +392,14 @@ function M.CancelMailMatch(posts, itemID, now, qty)
       return p
     end
   end
-  return M.PostMatch(posts, itemID, "cancelled", now, { back = qty })
+  -- a gone post of the item with that quantity: it was the cancel
+  for _, p in ipairs(posts or {}) do
+    if p.item == itemID and M.PostOpen(p) and (qty == nil or (p.qty or 1) == qty) then
+      p.state, p.e, p.back = "cancelled", now, qty
+      return p
+    end
+  end
+  return nil
 end
 
 -- An expiry: the deposit, spent when posted, is lost. What the ledger holds
@@ -359,7 +430,7 @@ function M.PostStats(posts)
     if p.state == "sold" then s.sold = s.sold + 1
     elseif p.state == "expired" then s.expired = s.expired + 1
     elseif p.state == "cancelled" then s.cancelled = s.cancelled + 1
-    else s.open = s.open + 1 end
+    else s.open = s.open + 1 end -- open, or gone and not yet explained
     if p.dur and (p.state == "sold" or p.state == "expired") then
       local d = s.byDur[p.dur] or { sold = 0, n = 0 }
       d.n = d.n + 1

@@ -215,4 +215,38 @@ eq(M.PostRemaining(nil, 1), 0, "remaining nil post")
 eq(cls(-500, { mail = true, cod = 500 }), "out:cod", "cod payment")
 eq(M.Rows({ cats = { ["out:cod"] = 5 } }, "out")[1].label, "COD", "cod labelled")
 
+-- 0.4.4: gone is not cancelled; expiries match the post that ended; sales never over-fill
+local gp = {}
+M.PostRecord(gp, { id = 1, item = 3860, qty = 20, unit = 1364, dur = 2, t = t0 })
+M.PostRecord(gp, { id = 2, item = 3860, qty = 20, unit = 1364, dur = 8, t = t0 + 60 })
+M.PostRecord(gp, { id = 3, item = 11166, qty = 3, unit = 124, dur = 2, t = t0 })  -- Raptor Egg
+M.PostRecord(gp, { id = 4, item = 11166, qty = 3, unit = 130, dur = 2, t = t0 + 10 })
+eq(M.PostGone(gp, 1, t0 + 120).state, "gone", "an auction leaving the list is gone, not cancelled")
+eq(M.PostOpen(gp[1]), true, "a gone post still waits for its mail"); eq(M.PostStats(gp).cancelled, 0, "no cancel counted")
+eq(M.PostCancelled(gp, 2, t0 + 200).state, "cancelled", "the cancel call is a real cancel")
+eq(M.PostGone(gp, 2, t0 + 201), nil, "a cancelled post does not go back to gone")
+-- the sale mail of the gone post
+local soldP = M.PostSale(gp, 3860, 20, t0 + 300, { got = 27280, net = 25916, unit = 1364 })
+eq(soldP.id, 1, "the gone post took its sale"); eq(soldP.state, "sold", "and is sold")
+-- Raptor Egg: 4 sold, two posts of 3: the first fills, the fourth egg flows on, nothing over-fills
+local egg = M.PostSale(gp, 11166, 4, t0 + 400, { got = 496, net = 471, unit = 124 })
+eq(egg.id, 3, "nearest unit price first"); eq(egg.soldQty, 3, "never over its quantity"); eq(egg.state, "sold", "closed")
+eq(gp[4].soldQty, 1, "the fourth egg went to the next post"); eq(gp[4].state, nil, "which stays open"); eq(gp[4].got, 124, "its share of the money")
+eq(M.PostSale(gp, 11166, 9, t0 + 500, { got = 1, unit = 130 }).soldQty, 3, "a sale bigger than what is left fills what is left")
+-- expiry: the post whose duration ended nearest the mail
+local ep = {}
+M.PostRecord(ep, { id = 10, item = 2772, qty = 16, unit = 398, dur = 2, t = t0 })
+M.PostRecord(ep, { id = 11, item = 2772, qty = 16, unit = 398, dur = 8, t = t0 + 30 })
+M.PostRecord(ep, { id = 12, item = 2772, qty = 5, unit = 398, dur = 2, t = t0 + 60 })
+local ex = M.PostExpire(ep, 2772, t0 + 2 * 3600 + 120, 16)
+eq(ex.id, 10, "the 2 h post that just ended, with the right quantity"); eq(ex.state, "expired", "expired"); eq(ex.back, 16, "units back")
+eq(M.PostExpire(ep, 2772, t0 + 8 * 3600 + 60, 16).id, 11, "later the 8 h post")
+eq(M.PostExpire(ep, 2772, t0 + 2 * 3600, 5).id, 12, "the quantity breaks ties")
+eq(M.PostExpire(ep, 2772, t0, 5), nil, "nothing left to expire")
+-- the cancelled mail finds a gone post of that quantity
+local cp = {}
+M.PostRecord(cp, { id = 20, item = 7966, qty = 2, unit = 600, dur = 2, t = t0 })
+M.PostGone(cp, 20, t0 + 5)
+eq(M.CancelMailMatch(cp, 7966, t0 + 10, 2).state, "cancelled", "the mail explains the gone post")
+
 if fails == 0 then print("ok") else print(fails .. " failures"); os.exit(1) end

@@ -439,7 +439,7 @@ local function DepositFor(location, itemID, qty, index, dur, sellPrice)
       if type(dep) == "number" and dep > 0 then return dep, nil end
     end
   end
-  return L.PostDeposit(sellPrice, qty, dur), true
+  return L.PostDeposit(sellPrice, qty, dur, G.Rules()), true
 end
 
 -- C_AuctionHouse.PostItem(location, duration, quantity, bid, buyout) and
@@ -482,6 +482,12 @@ local function HookPosting()
       Safe(OnPost, location, duration, quantity, unitPrice, nil, true)
     end)
   end
+  -- a real cancel is the player's call; AUCTION_CANCELED alone only says "gone"
+  if type(C_AuctionHouse.CancelAuction) == "function" then
+    hooksecurefunc(C_AuctionHouse, "CancelAuction", function(auctionID)
+      if M.PostCancelled(me.posts, auctionID, Now()) then G.Changed("sales") end
+    end)
+  end
 end
 
 local function QueryOwned()
@@ -509,7 +515,10 @@ function G.SnapshotAuctions()
     if type(info) == "table" and info.itemKey and info.itemKey.itemID then
       local id = info.itemKey.itemID
       local qty = info.quantity or 1
-      local unit = (info.buyoutAmount and info.buyoutAmount > 0) and math.floor(info.buyoutAmount / qty) or nil
+      -- a commodity's buyout is already per unit; an item's is the lot
+      local keyInfo = C_AuctionHouse.GetItemKeyInfo and Safe(C_AuctionHouse.GetItemKeyInfo, info.itemKey)
+      local commodity = (keyInfo and keyInfo.isCommodity) or (keyInfo == nil and qty > 1)
+      local unit = (info.buyoutAmount and info.buyoutAmount > 0) and (commodity and info.buyoutAmount or math.floor(info.buyoutAmount / qty)) or nil
       if info.status ~= 1 then
         local entry = auctions[id] or { n = 0 }
         entry.n = entry.n + qty
@@ -531,7 +540,7 @@ function G.SnapshotAuctions()
           M.PostRecord(me.posts, {
             id = info.auctionID, item = id, key = tostring(id), qty = qty, stack = qty, unit = unit,
             bid = info.bidAmount, buyout = info.buyoutAmount, dur = dur,
-            dep = L.PostDeposit(G.SellPrice(id), qty, dur), est = est,
+            dep = L.PostDeposit(G.SellPrice(id), qty, dur, G.Rules()), est = est,
             t = M.BackDate(now, dur, info.timeLeftSeconds), approx = true,
           })
         end
@@ -544,15 +553,11 @@ function G.SnapshotAuctions()
   G.CheckPostCalls()
 end
 
--- AUCTION_CANCELED(auctionID): the player cancelled it.
+-- AUCTION_CANCELED(auctionID): on this client any auction leaving the
+-- owned list (a sale, an expiry, a cancel). The post is "gone" until its
+-- mail says what happened; a real cancel comes from the CancelAuction hook.
 function G.AuctionCancelled(auctionID)
-  for _, p in ipairs(me.posts) do
-    if p.id == auctionID and p.state == nil then
-      p.state, p.e = "cancelled", Now()
-      return true
-    end
-  end
-  return false
+  return M.PostGone(me.posts, auctionID, Now()) ~= nil
 end
 
 -- Units of an item held anywhere on the account (bags, bank, mail, auctions).
@@ -623,6 +628,7 @@ local soldPattern = L.Pattern(type(ERR_AUCTION_SOLD_S) == "string" and ERR_AUCTI
 local expiredPattern = L.Pattern(type(AUCTION_EXPIRED_MAIL_SUBJECT) == "string" and AUCTION_EXPIRED_MAIL_SUBJECT or "Auction expired: %s")
 local removedPattern = L.Pattern(type(AUCTION_REMOVED_MAIL_SUBJECT) == "string" and AUCTION_REMOVED_MAIL_SUBJECT or "Auction cancelled: %s (%d)")
 local outbidPattern = L.Pattern(type(AUCTION_OUTBID_MAIL_SUBJECT) == "string" and AUCTION_OUTBID_MAIL_SUBJECT or "Outbid on %s")
+local soldMailPattern = L.Pattern(type(AUCTION_SOLD_MAIL_SUBJECT) == "string" and AUCTION_SOLD_MAIL_SUBJECT or "Auction successful: %s")
 
 local function SaleEntry(itemID, name)
   local entry = db.sales[itemID]
@@ -716,6 +722,14 @@ end
 -- One consumed mail: a sale, a purchase, an expiry or a cancel.
 local function ConsumeMail(m)
   local now = Now()
+  -- an invoice the client had not loaded yet: the subject still says it is a sale
+  if m.invoiceType == nil and type(m.subject) == "string" and soldMailPattern and type(m.money) == "number" and m.money > 0 then
+    local soldName = m.subject:match(soldMailPattern)
+    if soldName then
+      m.invoiceType, m.itemName, m.bid, m.buyout = "seller", soldName, m.money, 0
+      m.deposit, m.consignment = 0, 0
+    end
+  end
   if m.invoiceType == "seller" and m.itemName then
     local sale = M.SaleFromInvoice(m.bid, m.buyout, m.deposit, m.consignment, m.count, m.money)
     local itemID = m.itemID or ResolveName(m.itemName)
@@ -764,7 +778,7 @@ local function ConsumeMail(m)
     local name = expiredPattern and m.subject:match(expiredPattern)
     if name then
       local itemID = m.itemID or ResolveName(name)
-      local post = itemID and M.PostMatch(me.posts, itemID, "expired", now, { back = m.itemCount })
+      local post = itemID and M.PostExpire(me.posts, itemID, now, m.itemCount)
       if post and type(post.dep) == "number" and post.dep > 0 then
         -- the deposit was spent at the post; it moves from deposits to deposits lost
         M.DepositLost(G.MoneyStore(), M.Day(now), post.dep)
@@ -894,7 +908,7 @@ function G.CaptureMerchant()
     end
   end
   if next(items) then entry.items = items end
-  if db.visited[npcID] then db.visited[npcID] = Now() end
+  db.visited[npcID] = Now()
   G.Changed("merchants")
   G.UpdateMerchantBadges()
 end
@@ -1569,7 +1583,7 @@ end
 function G.CheckPostCalls()
   local mine = G.Calls()
   for _, call in ipairs(mine) do
-    if call.key == "sell" and call.done == nil and call.id and me.inventory.auctions[call.id] then
+    if call.act == "post" and call.done == nil and call.id and me.inventory.auctions[call.id] then
       G.SetCallState(call.call, "done", { id = call.id, qty = me.inventory.auctions[call.id].n })
     end
   end
@@ -1871,7 +1885,8 @@ function handlers.PLAYER_LOGOUT()
   ReadBags(0, NUM_BAG_SLOTS or 4, bags, greens)
   me.inventory.bags, me.inventory.greens = bags, greens
   me.inventory.updated.bags = Now()
-  me.gold = GetMoney()
+  local gold = GetMoney()
+  if type(gold) == "number" and gold > 0 then me.gold = gold end
 end
 
 function handlers.BAG_UPDATE_DELAYED() SnapshotBagsSoon() end

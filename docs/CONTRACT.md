@@ -54,7 +54,9 @@ TenMinuteGoblinDB = {
           dep = deposit (exact from CalculateItemDeposit / CalculateCommodityDeposit at post time,
                 or from the seller invoice when sold), est = true while estimated,
           t = posted (approx = true when back-dated from an auction first seen on the owned list),
-          state = nil | "sold" | "expired" | "cancelled", e = ended,
+          state = nil | "gone" | "sold" | "expired" | "cancelled", e = ended, gone = t,
+          -- gone: it left the owned list (AUCTION_CANCELED fires for sales and expiries too on
+          -- this client); the sale / expiry mail resolves it. cancelled = C_AuctionHouse.CancelAuction.
           soldQty = units sold so far (a commodity sells in parts: the post closes only when
                     soldQty reaches qty; the owned list's quantity drop raises it too),
           got = gross copper, net = gross - the house's cut (summed over the parts), back = qty returned },
@@ -118,7 +120,9 @@ TenMinuteGoblinData = {
   version = 1, updated = <unix>, source = "auctionator" | "api" | "tsm",
   rules = { cut, minGain, minLot, lotSize, minDays, minQty, maxSpread, maxAge, buyRatio,
             vendorRatio, flipMinGain, merchantMinGain, craftMinProfit, craftMargin,
-            holdBelow, postAbove, fastCoverage, buyBelow, minConf },  -- any subset; the rest falls back
+            holdBelow, postAbove, fastCoverage, buyBelow, minConf,
+            deposit = { [2] = 0.05, [8] = 0.20, [24] = 0.60 } },  -- any subset; the rest falls back
+  -- deposit: share of the vendor price per unit by duration (measured 5% / 20% at 2 h / 8 h)
   budget = copper,
   budgets = {...}, conf = {...}, weights = {...},          -- read through, not used yet
   items = { [itemID] = { usual, now, low, high, q, days, sold, sells = "fast"|"slow", trend,
@@ -148,7 +152,8 @@ TenMinuteGoblinData = {
     -- A plan drives the brief "Plan · ~N min · +X · ~Y/h" (login card, Today, tracker
     -- header); the tracker lists its order first, then "More n".
   },
-  vendors = { [npcID] = { gain, items = { itemID, ... }, why, tier } },
+  vendors = { [npcID] = { gain, items = { itemID, ... }, why, tier,
+                          name, zone, map, x, y, item, itemName } },  -- the seller and its best item
   nobuy = { [itemID] = "reason" | { why } },               -- never a deal; the reason shows in the tooltip
   -- Ledger: the product sells for `anchor` (realised sale), else min(live, level), else usual;
   -- `perDay` (or sold / 7) is "Sells ~N/day". Rows show Make, Skill-up (a teaching recipe that
