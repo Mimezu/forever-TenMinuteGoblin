@@ -213,6 +213,29 @@ r = L.RecipeProfit({ out = 7966, n = 1, r = { { id = 7912, q = 4 } } }, price)
 eq(r.signal, "Wait", "small margin waits")
 r = L.RecipeProfit({ out = 3466, n = 1, r = { { id = 7912, q = 1 } } }, price)
 eq(r.signal, "Wait", "product without sell evidence waits")
+-- 0.3.6: live prices and own stock in the recipe cost; the product at min(live, level)
+local livePrices = {
+  [2771] = { ah = 1400, now = 1370, liveAt = 1000, sells = "fast" },   -- Mithril Ore, live 13s70
+  [3860] = { ah = 1280, now = 1450, level = 1400, liveAt = 2000, sells = "fast" }, -- Mithril Bar: live 14s50, level 14s
+}
+local function livePrice(id) return livePrices[id] end
+local smelt = { out = 3860, n = 1, r = { { id = 2771, q = 1 } } }
+local rs = L.RecipeProfit(smelt, livePrice)
+eq(rs.cost, 1370, "reagent at the live minimum when he must buy it")
+eq(rs.unit, 1400, "product at the lower of live and the analyser's level"); eq(rs.sells, 1400, "sells per craft")
+near(rs.profit, 1400 * 0.95 - 1370, "profit from live figures"); eq(rs.liveAt, 1000, "the oldest live price used")
+local rsStock = L.RecipeProfit(smelt, livePrice, nil, function(id) return id == 2771 and 20 or 0 end)
+near(rsStock.cost, 1370 * 0.95, "own stock at what it would fetch")
+eq(rsStock.profit > rs.profit, true, "smelting his own ore pays better than buying ore")
+local partial = L.RecipeProfit({ out = 3860, n = 1, r = { { id = 2771, q = 4 } } }, livePrice, nil, function() return 1 end)
+near(partial.cost, 1370 * 0.95 + 3 * 1370, "one held unit at its value, three bought")
+local noLive = L.RecipeProfit(smelt, function(id) return { ah = livePrices[id].ah, sells = "fast" } end)
+eq(noLive.cost, 1400, "no live price: the usual"); eq(noLive.liveAt, nil, "nothing live")
+local levelOnly = L.RecipeProfit(smelt, function(id) if id == 3860 then return { level = 1200, sells = "fast" } end return livePrices[id] end)
+eq(levelOnly.unit, 1200, "no live product price: the analyser's level")
+-- vendor flips from live minimums
+eq(L.VendorFlip(1450, 1200), nil, "live above the vendor: no flip")
+eq(L.VendorFlip(900, 1200).gain, 300, "live under the vendor: a flip at once")
 local rows = L.RankRecipes({ { signal = "Skip", profit = -5, name = "a" }, { signal = "Make", profit = 10, name = "b" },
   { signal = "Make", profit = 50, name = "c" }, { signal = "Wait", profit = 1, name = "d" } })
 eq(rows[1].name, "c", "make first by profit"); eq(rows[2].name, "b", "then make"); eq(rows[4].name, "a", "skip last")

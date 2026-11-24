@@ -345,6 +345,8 @@ local function RecipeModel(r)
   if r.who then name = name .. "  |cff808080" .. r.who .. "|r" end
   local word, color = r.signal, WORD_COLORS[r.signal]
   local sub = (r.sellsLevel and ("Sells " .. L.SellsWord(r.sellsLevel)) or "Sells ?") .. (r.incomplete and "  \194\183  cost ?" or "")
+  local live = G.LiveText(r.liveAt)
+  if live then sub = sub .. "  |cff808080" .. live .. "|r" end
   return {
     icon = r.icon or ItemIcon(r.out), name = name, sub = sub, word = word, wordColor = color,
     a = L.MoneyColor(r.cost), aLabel = "Cost", b = r.profit and L.Gain(r.profit) or (r.sells and L.MoneyColor(r.sells)) or nil,
@@ -484,7 +486,7 @@ function UI.TodayView(page)
   local counts = DayCounts()
   if counts then table.insert(rows, Section("Today's calls", nil, function() UI.Show(page, UI.DayView(page), true) end, counts)) end
   local empty, action = ScanEmpty("Nothing to do")
-  return { title = L.CallsBrief(mine, L.Plan(data and data.advice, G.Mode()), G.Mode(), data and data.advice, G.db.calls) or "Today", status = Right(),
+  return { title = G.Brief() or "Today", status = Right(),
     rows = rows, empty = empty, action = action }
 end
 
@@ -821,6 +823,9 @@ local function Build()
   window:Hide()
   G.OnChange(function(what)
     if what.mode and pages.today.mode then pages.today.mode:Select(G.Mode()) end
+    if what.prices and window:IsShown() and (current == "deals" or current == "vendor" or current == "today") then
+      G.Scan(function() UI.Refresh() end)
+    end
     UI.Refresh()
   end)
 end
@@ -946,15 +951,17 @@ function UI.Tracker(afterCelebration)
     tracker:Hide()
     return
   end
-  local mine = G.Calls()
-  local data = P.Data()
-  local plan = L.Plan(data and data.advice, G.Mode())
+  local brief, mine, plan = G.Brief()
   local open, nPlan = L.PlanOrder(mine, plan)
   local known = tracker.known
-  local brief = L.CallsBrief(mine, plan, G.Mode(), data and data.advice, G.db.calls)
   local anyDone = false
   for _, call in ipairs(mine) do if call.done ~= nil then anyDone = true break end end
-  tracker.header.label:SetText("Goblin \194\183 " .. (brief or (#open == 0 and anyDone and "Done") or (#open .. " open")))
+  local flash = G.scan.flash
+  if flash and (time() - flash.at) < 60 then
+    tracker.header.label:SetText("Goblin \194\183 " .. flash.text)
+  else
+    tracker.header.label:SetText("Goblin \194\183 " .. (brief or (#open == 0 and anyDone and "Done") or (#open .. " open")))
+  end
   tracker.fold.icon:SetTexCoord(settings.trackerCollapsed and 0 or 1, settings.trackerCollapsed and 1 or 0, 0, 1)
   if settings.trackerCollapsed then
     for _, line in ipairs(tracker.lines) do line:Hide() end
@@ -1036,8 +1043,7 @@ local toast
 function UI.Briefing()
   local data = P.Data()
   if not data then return end
-  local mine = G.Calls()
-  local brief = L.CallsBrief(mine, L.Plan(data.advice, G.Mode()), G.Mode(), data.advice, G.db.calls)
+  local brief = G.Brief()
   local notes = L.Notes(data.advice)
   if not brief and #notes == 0 then return end
   if not toast then

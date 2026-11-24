@@ -470,30 +470,58 @@ end
 -- recipe = { out = itemID, n = made per craft, r = { { id = itemID, q = n }, ... } }
 -- price(id) -> { ah = usual|nil, vendor = cost|nil, sells = level|nil }
 -- Returns { cost, sells, profit, signal = "Make"|"Wait"|"Skip", incomplete }.
-function L.RecipeProfit(recipe, price, rules)
+-- recipe = { out = itemID, n = made per craft, r = { { id = itemID, q = n }, ... } }
+-- price(id) -> { ah = usual|nil, now = live minimum|nil, level = the
+--   analyser's usual|nil, vendor = cost|nil, sells = level|nil, liveAt }
+-- stock(id) -> units he holds (optional).
+-- Cost = what he would pay now: a vendor reagent at the vendor, units he
+-- holds at what they would fetch (live × 0.95), the rest at the live
+-- minimum (else usual). Product = min(live now, the analyser's level), else
+-- usual; × made × 0.95. Returns { cost, sells, profit, signal = "Make" |
+-- "Wait" | "Skip", incomplete, liveAt (the oldest live price used) }.
+function L.RecipeProfit(recipe, price, rules, stock)
   rules = rules or L.Rules
   local cost, incomplete = 0, false
+  local liveAt, anyLive = nil, false
+  local function touch(p)
+    if p and p.now and p.liveAt then
+      anyLive = true
+      if liveAt == nil or p.liveAt < liveAt then liveAt = p.liveAt end
+    end
+  end
   for _, reagent in ipairs(recipe.r or {}) do
     local p = price(reagent.id) or {}
+    local q = reagent.q or 1
+    local market = p.now or p.ah
     local unit = p.vendor
     -- Auctionator's rule: a vendor price far above the AH is not the real cost.
-    if p.ah and (unit == nil or unit > 5 * p.ah) then
-      unit = p.ah
+    if market and (unit == nil or unit > 5 * market) then
+      unit = nil
     end
-    if unit == nil then
+    if unit then
+      cost = cost + unit * q
+    elseif market == nil then
       incomplete = true
     else
-      cost = cost + unit * (reagent.q or 1)
+      touch(p)
+      local held = stock and math.min(q, math.max(0, tonumber(stock(reagent.id)) or 0)) or 0
+      cost = cost + held * market * L.AH_CUT + (q - held) * market
     end
   end
   local out = price(recipe.out) or {}
   local made = recipe.n or 1
   local result = { cost = cost, incomplete = incomplete, sellsLevel = out.sells }
-  if not out.ah then
+  local value = out.now
+  if out.level and (value == nil or out.level < value) then value = out.level end
+  value = value or out.ah
+  if not value then
     result.signal = "Skip"
     return result
   end
-  result.sells = out.ah * made
+  touch(out)
+  result.liveAt = anyLive and liveAt or nil
+  result.unit = value
+  result.sells = value * made
   result.profit = result.sells * L.AH_CUT - cost
   if incomplete then
     result.signal = "Wait"

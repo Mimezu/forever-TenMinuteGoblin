@@ -260,7 +260,15 @@ function G.Scan(callback)
   local function Finish()
     scan.running = false
     table.sort(flips, function(a, b) return a.score > b.score end)
-    scan.results = { deals = L.RankDeals(deals, true), flips = flips, keys = #keys }
+    -- vendor flips new since the last pass: a word in the tracker
+    local before = {}
+    for _, f in ipairs(scan.results and scan.results.flips or {}) do before[f.key] = true end
+    local fresh = {}
+    for _, f in ipairs(flips) do if not before[f.key] and scan.results then table.insert(fresh, f) end end
+    scan.results = { deals = L.RankDeals(deals, true), flips = flips, keys = #keys, fresh = fresh }
+    if #fresh > 0 then
+      scan.flash = { text = "Vendor flip \194\183 " .. (fresh[1].name or G.ItemName(fresh[1].id) or "?") .. (#fresh > 1 and (" +" .. (#fresh - 1)) or ""), at = Now() }
+    end
     scan.at = Now()
     local waiting = scan.waiting
     scan.waiting = nil
@@ -329,10 +337,12 @@ local function HookAuctionator()
   local api = Auctionator and Auctionator.API and Auctionator.API.v1
   if api and api.RegisterForDBUpdate then
     Safe(api.RegisterForDBUpdate, P.ID, function()
-      P.Touch(Now())
       P.Invalidate()
+      P.Touch(Now())
       scan.dirty = true
       G.Changed("prices")
+      -- the lists follow at once: a fresh scan, then the window and tracker
+      G.Scan(function(results) G.Changed("scan") end)
     end)
   end
 end
@@ -1135,7 +1145,7 @@ function G.LedgerRows(profession)
     for prof, book in pairs(rec.recipes or {}) do
       if profession == nil or profession == prof then
         for recipeKey, recipe in pairs(book) do
-          local result = L.RecipeProfit(recipe, P.Price, rules)
+          local result = L.RecipeProfit(recipe, P.Price, rules, G.Holdings)
           result.key, result.profession, result.who = recipeKey, prof, (key ~= myKey) and (rec.name or key) or nil
           result.name, result.icon, result.out, result.n, result.recipe = recipe.name, recipe.icon, recipe.out, recipe.n, recipe
           table.insert(rows, result)
@@ -1167,7 +1177,7 @@ function G.CraftWord(itemID, rawPrice)
       for _, recipe in pairs(book) do
         for _, reagent in ipairs(recipe.r or {}) do
           if reagent.id == itemID and #recipe.r == 1 then
-            local result = L.RecipeProfit(recipe, P.Price, G.Rules())
+            local result = L.RecipeProfit(recipe, P.Price, G.Rules(), G.Holdings)
             if result.sells and result.profit and result.profit > 0 then
               local perUnit = (result.sells * L.AH_CUT) / math.max(1, reagent.q)
               if (bestNet == nil or perUnit > bestNet) and perUnit > (rawPrice or 0) * L.AH_CUT then
@@ -1250,6 +1260,22 @@ function G.HoldCalls()
     if call.act == "hold" and call.done == nil and call.id then map[call.id] = call end
   end
   return map
+end
+
+-- The one brief (Today's title, the tracker's header, the login card):
+-- "Plan · ~N min · +X · ~Y/h" or "n calls · ...". Returns brief, mine, plan.
+function G.Brief()
+  local mine = G.Calls()
+  local data = P.Data()
+  local plan = L.Plan(data and data.advice, G.Mode())
+  return L.CallsBrief(mine, plan, G.Mode(), data and data.advice, db.calls), mine, plan, data
+end
+
+-- "Live" within a quarter hour of the price, else its age; nil without a live price.
+function G.LiveText(liveAt)
+  if type(liveAt) ~= "number" or liveAt <= 0 then return nil end
+  local age = Now() - liveAt
+  return age < 900 and "Live" or L.AgeText(age)
 end
 
 -- Every call the analyser issues now, any tier, keyed by id (the day list).

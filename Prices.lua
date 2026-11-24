@@ -151,11 +151,47 @@ function P.ScanDays()
   return n
 end
 
--- Auctionator wrote prices just now (its DB update callback): live is this
--- fresh from here on, whatever the saved scan time says.
+-- Auctionator wrote prices just now (its DB update callback, after a full
+-- scan or any Shopping search): live is this fresh from here on. Every item
+-- whose minimum moved since the last look gets a live stamp of its own, so a
+-- single search makes that one item "now" without touching the rest.
+local seenMin = {}   -- key -> the minimum last seen
+local liveStamp = {} -- key -> when its minimum last moved
+local primed = false
 function P.Touch(t)
-  P.liveAt = t or P.env.time()
+  t = t or P.env.time()
+  P.liveAt = t
   P.lastScan = nil
+  local db = P.DB()
+  if not db then return 0 end
+  local moved = 0
+  for key, entry in pairs(db) do
+    if type(entry) == "table" and type(entry.m) == "number" then
+      if primed and seenMin[key] ~= entry.m then
+        liveStamp[key] = t
+        moved = moved + 1
+      end
+      seenMin[key] = entry.m
+    end
+  end
+  primed = true
+  return moved
+end
+
+-- When this item's live minimum was last written: its own stamp, else the
+-- scan time when it was seen today, else nil.
+function P.LiveAt(key)
+  key = P.Key(key)
+  if liveStamp[key] then return liveStamp[key] end
+  local stats = P.Stats(key)
+  if stats and stats.age == 0 then return P.LastScan() end
+  return nil
+end
+
+-- Test and reset hook.
+function P.ResetLive()
+  seenMin, liveStamp, primed = {}, {}, false
+  P.liveAt = nil
 end
 
 -- When Auctionator last scanned: the newest of the replicate scan time, a
@@ -287,25 +323,36 @@ function P.Usual(key)
   return market
 end
 
--- Today's minimum: Auctionator's last seen minimum, or the data addon's.
+-- Today's minimum: the newer of Auctionator's live minimum (stamped per
+-- item) and the data addon's now. Returns now, source ("live" | "data"),
+-- when it was written. A minimum from days ago is not "now" (nil, old).
 function P.Now(key)
-  local source = P.Source()
-  local item = P.DataItem(P.KeyItem(key) or key)
-  if source == "data" and item and type(item.now) == "number" then
-    return item.now
-  end
+  local item, data = P.DataItem(P.KeyItem(key) or key)
+  local dataNow = item and type(item.now) == "number" and item.now or nil
+  local dataAt = dataNow and data and data.updated or nil
   local db = P.DB()
   local entry = db and db[P.Key(key)]
+  local liveNow, liveAt
   if type(entry) == "table" and type(entry.m) == "number" then
     local stats = P.Stats(key)
-    -- a minimum from days ago is not "now"
     if stats and stats.age ~= nil and stats.age > L.Rules.maxAge then
+      if dataNow then return dataNow, "data", dataAt end
       return nil, entry.m
     end
-    return entry.m
+    liveNow, liveAt = entry.m, P.LiveAt(key) or 0
   end
-  if item and type(item.now) == "number" then return item.now end
+  if liveNow and (not dataNow or P.env.ahOpen() or (liveAt or 0) >= (dataAt or 0)) then
+    return liveNow, "live", liveAt
+  end
+  if dataNow then return dataNow, "data", dataAt end
   return nil
+end
+
+-- The analyser's level (or anchor) for an item: its robust usual.
+function P.Level(key)
+  local item = P.DataItem(P.KeyItem(key) or key)
+  local level = item and tonumber(item.level or item.anchor)
+  return level and level > 0 and level or nil
 end
 
 -- Own sales evidence for L.Sells.
@@ -335,9 +382,14 @@ function P.Price(itemID)
   local key = P.Key(itemID)
   if not key then return nil end
   local level = P.Sells(key)
+  local now, source, at = P.Now(key)
   return {
     ah = P.Usual(key),
-    now = P.Now(key),
+    now = now,
+    nowSource = source,
+    liveAt = source == "live" and at or nil,
+    at = at,
+    level = P.Level(key),
     vendor = P.VendorCost(P.KeyItem(key)),
     sells = level,
     sellPrice = P.env.sellPrice(P.KeyItem(key)),

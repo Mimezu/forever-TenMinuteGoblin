@@ -154,7 +154,11 @@ The brief uses a plan's `mins`/`gain` while every call of its `order` is open, e
 what is left of it.
 
 Live data wins while the auction house is open; otherwise the fresher of Auctionator's
-scan and `updated` wins (the data addon only under 3 h old).
+scan and `updated` wins (the data addon only under 3 h old). "Now" is per item: any
+Auctionator DB update (a full scan or a single Shopping search) stamps the items whose
+minimum moved, and that live minimum beats the data addon's `now` when newer. The Ledger
+prices reagents at the live minimum (his own stock at live × 0.95, vendor reagents at the
+vendor) and the product at min(live now, `level`/`anchor`) × 0.95, and shows "Live" or the age.
 
 ## Public API (global `TenMinuteGoblin`)
 

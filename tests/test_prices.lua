@@ -158,4 +158,38 @@ eq(level, "fast", "tsm sale rate"); eq(conf, "known", "tsm is known")
 TSM_API = nil
 eq(P.Usual(5000), nil, "nothing known")
 
+-- 0.3.6: live minimums per item beat the data addon's now once they move
+TenMinuteGoblinData = {
+  version = 1, updated = now - 600, source = "api",
+  items = { [3860] = { usual = 1500, now = 1300, sells = "fast", level = 1450 }, [2772] = { usual = 335, now = 300, sold = 3 } },
+  advice = {},
+}
+P.Invalidate(); P.ResetLive()
+ahOpen = false
+AUCTIONATOR_SAVEDVARS = { TimeOfLastReplicateScan = now - 3600 }
+local n1, s1 = P.Now(3860)
+eq(n1, 1300, "data's now is newer than the hour-old scan"); eq(s1, "data", "data source")
+eq(P.Touch(now - 3000), 0, "the first look only primes the minimums")
+-- a Shopping search writes Mithril Bar at 14s50 a minute later
+db["3860"].m = 1450
+local moved = P.Touch(now - 60)
+eq(moved, 1, "one item moved")
+P.Invalidate()
+local n2, s2, at2 = P.Now(3860)
+eq(n2, 1450, "the live minimum wins"); eq(s2, "live", "live source"); eq(at2, now - 60, "stamped when it moved")
+eq(P.LiveAt(3860), now - 60, "live stamp per item")
+eq(P.Now(2772), 300, "an item that did not move keeps the data's newer now")
+eq(P.Level(3860), 1450, "the analyser's level"); eq(P.Level(2772), nil, "no level")
+local price = P.Price(3860)
+eq(price.now, 1450, "price now live"); eq(price.liveAt, now - 60, "price live stamp"); eq(price.level, 1450, "price level")
+TenMinuteGoblinData.updated = now - 30 -- the hourly file is newer than the search
+P.Invalidate()
+eq(P.Now(3860), 1300, "AH closed: the newer data now wins")
+ahOpen = true
+eq(P.Now(3860), 1450, "AH open: live even when the data's now is newer")
+ahOpen = false
+TenMinuteGoblinData = nil
+P.Invalidate(); P.ResetLive()
+db["3860"].m = 1395
+
 if fails == 0 then print("ok") else print(fails .. " failures"); os.exit(1) end
