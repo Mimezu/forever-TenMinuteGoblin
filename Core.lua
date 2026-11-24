@@ -5,7 +5,7 @@
 -- Field definitions: docs\CONTRACT.md.
 local ADDON = ...
 local G = TenMinuteGoblin
-local L, P, M = G.Logic, G.Prices, G.MoneyLog
+local L, P, M, CAP = G.Logic, G.Prices, G.MoneyLog, G.Capture
 
 local db    -- TenMinuteGoblinDB (account)
 local me    -- db.chars[myKey] (this character)
@@ -61,7 +61,8 @@ local function InitDB()
   db = TenMinuteGoblinDB
   db.version = 1
   db.mode = L.Mode(db.mode)
-  Ensure(db, "settings", "chars", "merchants", "visited", "calls", "money", "sales", "salesByName", "seen", "keep")
+  Ensure(db, "settings", "chars", "merchants", "visited", "calls", "money", "sales", "salesByName", "seen", "keep", "lots", "farm", "demand")
+  CAP.DemandPrune(db.demand, Now())
   db.mailSeen = nil -- sales are counted when their mail is consumed (0.3.0)
   L.PruneSeen(db.seen, Now(), 14)
   Ensure(db.money, "chars", "flips")
@@ -886,7 +887,8 @@ local function ConsumeMail(m)
       M.FlipSold(db.money.flips, itemID, sale.gross)
       G.LinkSale(itemID, sale.gross, sale.count, sale.net)
       -- a commodity sells in parts: the post closes when every unit is gone
-      M.PostSale(me.posts, itemID, sale.count, now, { got = sale.gross, net = sale.net, dep = sale.refund, est = nil, unit = sale.unit })
+      local basis = CAP.LotConsume(db.lots, itemID, sale.count)
+      M.PostSale(me.posts, itemID, sale.count, now, { got = sale.gross, net = sale.net, dep = sale.refund, est = nil, unit = sale.unit, basis = basis > 0 and basis or nil })
     end
     return true
   elseif m.invoiceType == "buyer" and m.itemName then
@@ -977,9 +979,11 @@ function G.CompleteBuy(itemID, qty, paid, exact)
         end
       end
       G.SetCallState(call.call, "done", extra)
+      if type(paid) == "number" and paid > 0 then CAP.LotAdd(db.lots, itemID, qty, paid, Now()) end
       return call
     end
   end
+  if type(paid) == "number" and paid > 0 then CAP.LotAdd(db.lots, itemID, qty, paid, Now()) end
   return nil
 end
 
@@ -1573,6 +1577,96 @@ function G.HoldStatus(itemID)
   return word, left, fc, live
 end
 
+---------------------------------------------------------------------------
+-- Farm sessions and gathered lots: what the loot window gives, out of town
+-- and out of instances; a craft's product gets the mats' basis.
+---------------------------------------------------------------------------
+local farmState = {}
+local lastGather -- { skill, at }
+local GATHER_SPELLS = { ["Mining"] = "Mining", ["Herb Gathering"] = "Herbalism", ["Herbalism"] = "Herbalism",
+  ["Skinning"] = "Skinning", ["Fishing"] = "Fishing" }
+
+local function InTown()
+  if IsInInstance and Safe(IsInInstance) then return true end
+  if IsResting and Safe(IsResting) then return true end
+  return false
+end
+
+local function FarmFinish(session)
+  if session then
+    CAP.FarmPush(db.farm, session)
+    G.Changed("farm")
+  end
+end
+
+function G.LootOpened()
+  if not (GetNumLootItems and GetLootSlotLink) then return end
+  local items, any = {}, false
+  for i = 1, (Safe(GetNumLootItems) or 0) do
+    local link = Safe(GetLootSlotLink, i)
+    local _, _, count = Safe(GetLootSlotInfo, i)
+    local id = ItemIDFromLink(link)
+    if id then
+      items[id] = (items[id] or 0) + (tonumber(count) or 1)
+      any = true
+    end
+  end
+  if not any then return end
+  local skill = (lastGather and (GetTime() - lastGather.at) < 12) and lastGather.skill or "Loot"
+  if skill ~= "Loot" then
+    -- a node or a catch: free units, flagged
+    for id, qty in pairs(items) do CAP.LotAdd(db.lots, id, qty, 0, Now(), { gathered = true }) end
+  end
+  if InTown() then
+    FarmFinish(CAP.FarmTick(farmState, Now(), true))
+    return
+  end
+  local map = C_Map and C_Map.GetBestMapForUnit and Safe(C_Map.GetBestMapForUnit, "player")
+  FarmFinish(CAP.FarmGain(farmState, Now(), map, skill, items, 0))
+end
+
+function G.FarmMoney(copper)
+  if farmState.start and not InTown() then
+    farmState.money = (farmState.money or 0) + (copper or 0)
+  end
+end
+
+-- Every minute: an idle session ends; so does one carried into town.
+C_Timer.NewTicker(60, function()
+  if not db then return end
+  FarmFinish(CAP.FarmTick(farmState, Now(), InTown()))
+end)
+
+-- A craft: the product's lot costs what its mats' lots cost (else the live price).
+function G.Crafted(spellID)
+  if not (C_TradeSkillUI and C_TradeSkillUI.GetRecipeSchematic) then return end
+  local schematic = Safe(C_TradeSkillUI.GetRecipeSchematic, spellID, false)
+  if type(schematic) ~= "table" or not schematic.outputItemID then return end
+  local cost = 0
+  for _, slot in ipairs(schematic.reagentSlotSchematics or {}) do
+    local id = slot.reagents and slot.reagents[1] and slot.reagents[1].itemID
+    local q = slot.quantityRequired or 1
+    if id then
+      local basis, taken = CAP.LotConsume(db.lots, id, q)
+      cost = cost + basis
+      if taken < q then
+        local p = P.Price(id)
+        cost = cost + (q - taken) * ((p and (p.vendor or p.now or p.ah)) or 0)
+      end
+    end
+  end
+  CAP.LotAdd(db.lots, schematic.outputItemID, schematic.quantityMin or 1, cost, Now(), { made = true })
+end
+
+-- Trade chat: WTB / WTS lines with item links, data only.
+function G.TradeLine(text, sender, zoneChannelID)
+  if zoneChannelID ~= 2 and zoneChannelID ~= 1 and zoneChannelID ~= 26 then return end
+  local parsed = CAP.ParseTrade(text)
+  if parsed and CAP.DemandAdd(db.demand, parsed, sender, Now()) > 0 then
+    G.Changed("demand")
+  end
+end
+
 -- Where a call's seller stands: text and map point (his own visit first).
 function G.Where(call)
   local merchant = call.npc and db.merchants[call.npc] or nil
@@ -1899,6 +1993,7 @@ local function HookMoneySources()
         G.Changed("money")
       end
       G.VendorBought(itemID, units, cost)
+      CAP.LotAdd(db.lots, itemID, units, cost, Now())
     end)
   end
 end
@@ -2144,9 +2239,25 @@ function handlers.TRADE_SKILL_SHOW() CaptureRecipesSoon() end
 function handlers.TRADE_SKILL_LIST_UPDATE() CaptureRecipesSoon() end
 
 function handlers.PLAYER_MONEY() OnMoney() end
+function handlers.LOOT_OPENED() Safe(G.LootOpened) end
+function handlers.UNIT_SPELLCAST_SUCCEEDED(unit, _, spellID)
+  if unit ~= "player" then return end
+  local name = C_Spell and C_Spell.GetSpellName and Safe(C_Spell.GetSpellName, spellID) or (GetSpellInfo and Safe(GetSpellInfo, spellID))
+  local skill = type(name) == "string" and GATHER_SPELLS[name] or nil
+  if skill then
+    lastGather = { skill = skill, at = GetTime() }
+  elseif C_TradeSkillUI and C_TradeSkillUI.GetRecipeInfo and (TradeSkillFrame or ProfessionsFrame) then
+    local info = Safe(C_TradeSkillUI.GetRecipeInfo, spellID)
+    if type(info) == "table" and info.learned then Safe(G.Crafted, spellID) end
+  end
+end
+function handlers.CHAT_MSG_CHANNEL(text, sender, _, _, _, _, zoneChannelID)
+  Safe(G.TradeLine, text, sender, zoneChannelID)
+end
 function handlers.CHAT_MSG_MONEY(text)
   local copper = M.ParseMoney(text, moneyWords)
   if copper then
+    G.FarmMoney(copper)
     ctx.loot = copper
     C_Timer.After(1, function() if not pendingMoney then ctx.loot = nil end end)
   end

@@ -16,6 +16,18 @@ TenMinuteGoblinDB = {
                trackerCollapsed = bool, trackerPoint = { point, nil, relPoint, x, y },
                minimap = bool (false hides the minimap button), minimapAngle = degrees },
 
+  lots = {                          -- cost basis per item, newest first, at most 20 lots; buys within 5 min merge
+    [itemID] = { { q = units left, c = their total cost, t,
+                   made = true (a craft: the mats' lots rolled up) | gathered = true (free, flagged) }, ... },
+  },                                -- a sale consumes the oldest lots first; posts carry `basis` (the cost of what sold)
+  farm = {                          -- the last 30 outings, out of town and out of instances
+    { zone = uiMapID, skill = "Mining" | "Fishing" | "Herbalism" | "Skinning" | "Loot", seconds = active,
+      items = { [itemID] = qty }, money = copper looted, t = start },
+  },                                -- a session ends after 5 min idle or in town; under 5 min it is dropped
+  demand = {                        -- trade / general / LFG lines with item links, 48 h, data only
+    [itemID] = { asks = WTB lines, offers = WTS lines, lastPrice = copper | nil, seller = last WTS sender, t },
+  },
+
   keep = { [itemID] = true },       -- never sell: marked Keep by the player (the analyser honours it);
                                     -- the addon also never sells his tools, fishing poles, the
                                     -- hearthstone, quest or bound items (L.NEVER_SELL / KeepReason)
