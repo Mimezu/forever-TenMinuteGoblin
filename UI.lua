@@ -389,7 +389,11 @@ local function CallModel(call)
   if type(call.items) == "table" and #call.items > 1 then
     local names = {}
     for _, it in ipairs(call.items) do
-      table.insert(names, ((it.qty and it.qty > 1) and (it.qty .. " ") or "") .. (it.name or (it.id and G.ItemName(it.id)) or "?") .. (it.price and (" " .. L.RoundMoney(it.price)) or ""))
+      local n = it.remaining or it.qty
+      if (n or 1) > 0 then
+        table.insert(names, ((n and n > 1) and (n .. " ") or "") .. (it.name or (it.id and G.ItemName(it.id)) or "?") .. (it.price and (" " .. L.RoundMoney(it.price)) or "")
+          .. (it.capped and (" (only " .. n .. " left)") or ""))
+      end
     end
     call.itemList = table.concat(names, "\n")
   end

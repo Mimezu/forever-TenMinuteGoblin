@@ -1073,15 +1073,22 @@ function L.Sentence(call, name, fc)
     -- "Buy 3 items at Hagrus" (the tooltip lists them)
     local who = type(call.where) == "table" and call.where.name or nil
     local items = type(call.items) == "table" and call.items or nil
-    if items and #items > 1 then
-      text = "Buy " .. #items .. " items" .. (who and (" at " .. who) or "")
+    -- items still to buy (bought ones drop out); the merchant's stock caps it
+    local open = {}
+    for _, it in ipairs(items or {}) do
+      if (it.remaining or it.qty or 1) > 0 then table.insert(open, it) end
+    end
+    if items and #open > 1 then
+      text = "Buy " .. #open .. " items" .. (who and (" at " .. who) or "")
     else
-      local one = items and items[1] or nil
+      local one = open[1] or (items and items[1]) or nil
       local what = (one and (one.name or (one.id and ("#" .. one.id)))) or ((name ~= "" and not name:match("^#")) and name) or nil
-      local n = (one and one.qty) or call.qty
+      local n = (one and (one.remaining or one.qty)) or call.remaining or call.qty
       local p = (one and one.price) or call.price
       if what then
         text = "Buy " .. ((type(n) == "number" and n > 0) and (n .. " ") or "") .. what .. (p and (" \194\183 " .. L.RoundMoney(p)) or "")
+        local capped = (one and one.capped) or call.capped
+        if capped and type(n) == "number" then text = text .. " \194\183 only " .. n .. " left" end
       else
         text = "Buy at " .. (who or "the vendor")
       end
@@ -1300,6 +1307,56 @@ function L.MergeVisits(calls)
     end
   end
   return out
+end
+
+-- A purchase at a merchant counted on its call: bought units and the
+-- money paid (the lot's cost basis). Done when every unit is bought.
+-- Returns the outcome and whether the call is now complete.
+function L.RecordVendorBuy(outcomes, callId, units, cost, qty, now, itemID)
+  if type(outcomes) ~= "table" or type(callId) ~= "string" then return nil, false end
+  units = (type(units) == "number" and units > 0) and units or 1
+  local o = type(outcomes[callId]) == "table" and outcomes[callId] or {}
+  o.bought = (o.bought or 0) + units
+  o.paid = (o.paid or 0) + ((type(cost) == "number" and cost > 0) and cost or 0)
+  o.id = o.id or itemID
+  o.qty = o.bought
+  o.t = now
+  outcomes[callId] = o
+  local complete = type(qty) == "number" and qty > 0 and o.bought >= qty
+  if complete and o.state ~= "done" then
+    o.state, o.done = "done", now
+  end
+  return o, complete
+end
+
+-- The visit's remaining count from its outcomes: call.remaining and each
+-- item's remaining (bought units off); the merchant's stock (leftFn(id) ->
+-- units left, nil = plenty) caps and is kept as `left`. Returns the total
+-- remaining (0 = nothing left to buy).
+function L.VisitProgress(call, outcomes, leftFn)
+  if type(call) ~= "table" then return 0 end
+  outcomes = outcomes or {}
+  local function remainingOf(id, qty, callId)
+    local o = outcomes[callId]
+    local bought = type(o) == "table" and (o.bought or 0) or 0
+    local want = (type(qty) == "number" and qty > 0) and qty or 1
+    local remaining = math.max(0, want - bought)
+    local left = leftFn and id and leftFn(id) or nil
+    local capped = false
+    if type(left) == "number" and left >= 0 and left < remaining then remaining, capped = left, true end
+    return remaining, left, capped
+  end
+  if type(call.items) == "table" then
+    local total = 0
+    for _, it in ipairs(call.items) do
+      it.remaining, it.left, it.capped = remainingOf(it.id, it.qty, it.call or call.call)
+      total = total + it.remaining
+    end
+    call.remaining = total
+    return total
+  end
+  call.remaining, call.left, call.capped = remainingOf(call.id, call.qty, call.call)
+  return call.remaining
 end
 
 -- Vendor calls grouped by seller: { npc, name, zone, map, x, y, n, gain,
@@ -1615,7 +1672,7 @@ end
 function L.Holding(outcomes)
   local list = {}
   for callId, o in pairs(outcomes or {}) do
-    if type(o) == "table" and o.state == "done" and type(o.paid) == "number" and o.paid > 0 and not o.sold and o.from == nil then
+    if type(o) == "table" and (o.state == "done" or (o.bought or 0) > 0) and type(o.paid) == "number" and o.paid > 0 and not o.sold and o.from == nil then
       table.insert(list, { call = callId, id = o.id, qty = o.qty or 1, paid = o.paid })
     end
   end

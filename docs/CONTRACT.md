@@ -77,6 +77,8 @@ TenMinuteGoblinDB = {
   calls = {                         -- the one call-state store (account-wide), 90 days
     [callId] = { state = "done" | "pass" | "later", t, done = t | nil,
       id = itemID, qty, paid = copper,
+      bought = units bought at a merchant so far (visit calls; the row shows qty - bought,
+               capped by the stock he saw there; done when it reaches 0),
       got = gross sale copper, gross = the same, net = exact from the seller invoice (gross - consignment;
             the analyser uses net), paidExact / qtyExact = from buyer invoices when they arrive,
       -- a buy call completes from any purchase path: units in the bags, COMMODITY_PURCHASED

@@ -1352,8 +1352,46 @@ function G.Calls()
   end)
   G.hiddenCrafts = (hiddenCrafts or 0) + (hiddenLive or 0)
   mine = L.MergeVisits(mine)
+  -- what is still to buy at each seller, capped by the stock he saw there
+  for _, call in ipairs(mine) do
+    if (call.act or L.ADVICE_ACTS[call.key]) == "visit" and call.done == nil then
+      local merchant = call.npc and db.merchants[call.npc]
+      local remaining = L.VisitProgress(call, db.calls, function(id)
+        local entry = merchant and merchant.items and merchant.items[id]
+        return entry and entry.limited or nil
+      end)
+      if remaining == 0 then
+        local o = db.calls[call.call]
+        if not (type(o) == "table" and o.state == "done") then L.SetCallState(db.calls, call.call, "done", Now(), { id = call.id }) end
+        call.done = Now()
+      end
+    end
+  end
   L.Seen(db.seen, mine, Now())
   return mine, others
+end
+
+-- A purchase at a merchant: the open visit call naming this item (one of
+-- a merged row's items too) counts the units and the money.
+function G.VendorBought(itemID, units, cost)
+  if type(itemID) ~= "number" then return end
+  local mine = G.Calls()
+  for _, call in ipairs(mine) do
+    if (call.act or L.ADVICE_ACTS[call.key]) == "visit" then
+      local items = call.items or { { id = call.id, qty = call.qty, call = call.call } }
+      for _, it in ipairs(items) do
+        if it.id == itemID then
+          local _, complete = L.RecordVendorBuy(db.calls, it.call or call.call, units, cost, it.qty or call.qty, Now(), itemID)
+          if complete and it.call and it.call ~= call.call then
+            -- a merged row: the head call closes when every item is bought
+          end
+          G.Changed("calls")
+          return true
+        end
+      end
+    end
+  end
+  return false
 end
 
 -- A held lot against its forecast and the live price.
@@ -1691,6 +1729,7 @@ local function HookMoneySources()
         M.FlipBought(db.money.flips, itemID, cost)
         G.Changed("money")
       end
+      G.VendorBought(itemID, units, cost)
     end)
   end
 end

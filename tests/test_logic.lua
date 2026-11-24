@@ -157,6 +157,31 @@ local merged = L.MergeVisits({ { act = "visit", npc = 3, call = "h1", id = 1, na
 eq(#merged, 3, "two Hagrus rows become one"); eq(#merged[1].items, 2, "both items listed"); eq(merged[1].gain, 1200, "gain summed"); eq(merged[1].merged[2], "h2", "the merged call ids kept")
 eq(L.Sentence(merged[1], "Thread"), "Buy 2 items", "the merged row counts its items")
 
+-- 0.4.3: bought units come off a visit's count
+local now = 1700000000
+local vo = {}
+local o1, complete = L.RecordVendorBuy(vo, "k1", 2, 3200, 5, now, 6330)
+eq(o1.bought, 2, "two bought"); eq(o1.paid, 3200, "paid summed"); eq(complete, false, "three to go"); eq(o1.state, nil, "not done yet")
+local recipeCall = { act = "visit", key = "vendor", call = "k1", id = 6330, qty = 5, price = 1600, npc = 2810, where = { npc = 2810, name = "Keena" } }
+eq(L.VisitProgress(recipeCall, vo), 3, "three remaining")
+eq(L.Sentence(recipeCall, "Recipe: Curiously Tasty Omelet"), "Buy 3 Recipe: Curiously Tasty Omelet \194\183 16s", "the row shows what is left")
+eq(L.VisitProgress(recipeCall, vo, function(id) return 2 end), 2, "limited stock caps it")
+eq(L.Sentence(recipeCall, "Recipe: Curiously Tasty Omelet"), "Buy 2 Recipe: Curiously Tasty Omelet \194\183 16s \194\183 only 2 left", "only N left")
+local o2, complete2 = L.RecordVendorBuy(vo, "k1", 3, 4800, 5, now + 1, 6330)
+eq(complete2, true, "all five bought"); eq(o2.state, "done", "the call is done"); eq(o2.paid, 8000, "paid for the lot")
+eq(L.VisitProgress(recipeCall, vo), 0, "nothing left")
+eq(#L.Holding(vo), 1, "the bought lot is held for the flip"); eq(L.Holding(vo)[1].paid, 8000, "at the price paid")
+local partial = {}
+L.RecordVendorBuy(partial, "p", 1, 500, 4, now, 7)
+eq(#L.Holding(partial), 1, "a partly bought lot already counts in Holding"); eq(L.Holding(partial)[1].qty, 1, "one unit so far")
+local hag = L.MergeVisits({ { act = "visit", npc = 3, call = "h1", id = 1, name = "Thread", qty = 10, price = 100 }, { act = "visit", npc = 3, call = "h2", id = 2, name = "Dye", qty = 5, price = 500 } })[1]
+local ho = {}
+L.RecordVendorBuy(ho, "h1", 10, 1000, 10, now, 1)
+eq(L.VisitProgress(hag, ho), 5, "thread bought: the dye remains")
+eq(L.Sentence(hag), "Buy 5 Dye \194\183 5s", "the merged row names the one item left")
+L.RecordVendorBuy(ho, "h2", 5, 2500, 5, now, 2)
+eq(L.VisitProgress(hag, ho), 0, "the merged row is complete")
+
 -- 0.4.1: the live house re-derives every call
 local function post(price, floor) return { act = "post", key = "sell", id = 3860, qty = 20, price = price, floor = floor, gain = 1 } end
 local rp = L.Reprice(post(1400, 1100), { now = 1450, source = "live", at = 5 }, { held = 20, sellPrice = 350 })
@@ -255,6 +280,31 @@ local merged = L.MergeVisits({ { act = "visit", npc = 3, call = "h1", id = 1, na
   { act = "buy", call = "b" }, { act = "visit", npc = 3, call = "h2", id = 2, name = "Dye", qty = 5, price = 500, gain = 700 }, { act = "visit", npc = 9, call = "k" } })
 eq(#merged, 3, "two Hagrus rows become one"); eq(#merged[1].items, 2, "both items listed"); eq(merged[1].gain, 1200, "gain summed"); eq(merged[1].merged[2], "h2", "the merged call ids kept")
 eq(L.Sentence(merged[1], "Thread"), "Buy 2 items", "the merged row counts its items")
+
+-- 0.4.3: bought units come off a visit's count
+local now = 1700000000
+local vo = {}
+local o1, complete = L.RecordVendorBuy(vo, "k1", 2, 3200, 5, now, 6330)
+eq(o1.bought, 2, "two bought"); eq(o1.paid, 3200, "paid summed"); eq(complete, false, "three to go"); eq(o1.state, nil, "not done yet")
+local recipeCall = { act = "visit", key = "vendor", call = "k1", id = 6330, qty = 5, price = 1600, npc = 2810, where = { npc = 2810, name = "Keena" } }
+eq(L.VisitProgress(recipeCall, vo), 3, "three remaining")
+eq(L.Sentence(recipeCall, "Recipe: Curiously Tasty Omelet"), "Buy 3 Recipe: Curiously Tasty Omelet \194\183 16s", "the row shows what is left")
+eq(L.VisitProgress(recipeCall, vo, function(id) return 2 end), 2, "limited stock caps it")
+eq(L.Sentence(recipeCall, "Recipe: Curiously Tasty Omelet"), "Buy 2 Recipe: Curiously Tasty Omelet \194\183 16s \194\183 only 2 left", "only N left")
+local o2, complete2 = L.RecordVendorBuy(vo, "k1", 3, 4800, 5, now + 1, 6330)
+eq(complete2, true, "all five bought"); eq(o2.state, "done", "the call is done"); eq(o2.paid, 8000, "paid for the lot")
+eq(L.VisitProgress(recipeCall, vo), 0, "nothing left")
+eq(#L.Holding(vo), 1, "the bought lot is held for the flip"); eq(L.Holding(vo)[1].paid, 8000, "at the price paid")
+local partial = {}
+L.RecordVendorBuy(partial, "p", 1, 500, 4, now, 7)
+eq(#L.Holding(partial), 1, "a partly bought lot already counts in Holding"); eq(L.Holding(partial)[1].qty, 1, "one unit so far")
+local hag = L.MergeVisits({ { act = "visit", npc = 3, call = "h1", id = 1, name = "Thread", qty = 10, price = 100 }, { act = "visit", npc = 3, call = "h2", id = 2, name = "Dye", qty = 5, price = 500 } })[1]
+local ho = {}
+L.RecordVendorBuy(ho, "h1", 10, 1000, 10, now, 1)
+eq(L.VisitProgress(hag, ho), 5, "thread bought: the dye remains")
+eq(L.Sentence(hag), "Buy 5 Dye \194\183 5s", "the merged row names the one item left")
+L.RecordVendorBuy(ho, "h2", 5, 2500, 5, now, 2)
+eq(L.VisitProgress(hag, ho), 0, "the merged row is complete")
 
 -- 0.4.1: the live house re-derives every call
 local function post(price, floor) return { act = "post", key = "sell", id = 3860, qty = 20, price = price, floor = floor, gain = 1 } end
