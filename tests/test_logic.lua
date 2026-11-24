@@ -128,6 +128,166 @@ eq(#ranked, 2, "unproven shown"); eq(ranked[1], deal, "best first")
 eq(L.Deal(nil, 100), nil, "deal without stats")
 eq(L.Deal(s, nil), nil, "deal without now")
 
+-- 0.4.0: the Ledger says why, prices the product at the realised sale, knows a skill-up
+local ledgerPrices = {
+  [2840] = { ah = 100, now = 100, sells = "fast" },                                 -- Copper Bar
+  [2880] = { vendor = 20 },                                                           -- Weak Flux
+  [2844] = { ah = 1800, now = 1800, anchor = 1330, sells = "fast", speed = "fast", perDay = 2 }, -- Heavy Copper Maul: listed 18s, sells 13s30
+  [3481] = { ah = 13400, anchor = 13400, sells = "slow", speed = "slow", perDay = 0.3 },        -- Hard Gold Boots
+  [2862] = { ah = 50, now = 50, sells = nil },                                          -- Rough Sharpening Stone
+  [2835] = { vendor = 10 },                                                            -- Rough Stone
+  [9000] = { ah = 5000, anchor = 5000, sells = "fast" },
+}
+local function lp(id) return ledgerPrices[id] end
+local maul = L.RecipeProfit({ out = 2844, n = 1, r = { { id = 2840, q = 6 }, { id = 2880, q = 2 } } }, lp)
+eq(maul.unit, 1330, "the product is worth what it really sells for"); near(maul.profit, 1330 * 0.95 - 640, "profit against the realised price")
+eq(maul.signal, "Wait", "6s on a 6s 40c craft is not worth his time"); eq(maul.reason, "Small gain", "and it says so")
+local bigMaul = L.RecipeProfit({ out = 2844, n = 1, r = { { id = 2840, q = 1 } } }, lp)
+eq(bigMaul.signal, "Make", "a real margin makes"); eq(bigMaul.reason, nil, "no excuse needed")
+local boots = L.RecipeProfit({ out = 3481, n = 1, r = { { id = 9000, q = 1 } } }, lp)
+eq(boots.signal, "Make", "slow but worth it"); eq(boots.reason, "Slow seller", "and it says so")
+local sharpening = L.RecipeProfit({ out = 2862, n = 1, r = { { id = 2835, q = 1 } } }, lp)
+eq(sharpening.signal, "Wait", "an unproven product waits"); eq(sharpening.reason, "Unproven", "with the reason")
+local small = L.RecipeProfit({ out = 2840, n = 1, r = { { id = 2835, q = 1 } } }, lp)
+eq(small.signal, "Wait", "a tiny gain waits"); eq(small.reason, "Small gain", "small gain reason")
+local loss = L.RecipeProfit({ out = 2862, n = 1, r = { { id = 2840, q = 2 } } }, lp)
+eq(loss.signal, "Skip", "a loss is skipped"); eq(loss.reason, "Loss", "loss reason")
+local skill = L.RecipeProfit({ out = 2862, n = 1, r = { { id = 2840, q = 1 } }, skill = true }, lp)
+eq(skill.signal, "Skill-up", "a teaching recipe that costs about nothing is a skill-up")
+local costlySkill = L.RecipeProfit({ out = 2862, n = 1, r = { { id = 9000, q = 1 } }, skill = true }, lp)
+eq(costlySkill.signal, "Skip", "a skill-up that burns 50s is not one")
+local dead = L.RecipeProfit({ out = 9000, n = 1, r = { { id = 2835, q = 1 } } }, function(id) if id == 9000 then return { anchor = 5000, sells = "fast", speed = "dead" } end return lp(id) end)
+eq(dead.reason, "Dead", "dead product named")
+local kept, hid = L.LedgerAction({ maul, bigMaul, boots, sharpening, small, loss, skill })
+eq(#kept, 3, "Make and Skill-up only"); eq(hid, 4, "four hidden")
+local bagKept, bagHid = L.BagAction({ { word = "Post", sells = "fast" }, { word = "Post", sells = nil }, { word = "Vendor", value = 50 }, { word = "Vendor", value = 0 }, { word = "Hold", held = true }, { word = "Hold" }, { word = "Keep" } })
+eq(#bagKept, 3, "only rows with an action"); eq(bagHid, 4, "the rest hidden")
+
+-- 0.4.0: never sell his tools
+eq(L.KeepReason(5956), "tool", "blacksmith hammer is a tool"); eq(L.KeepReason(2901), "tool", "mining pick")
+eq(L.KeepReason(6948), "hearth", "hearthstone"); eq(L.KeepReason(6256, { classID = 2, subClassID = 20 }), "pole", "a fishing pole")
+eq(L.KeepReason(1, { classID = 12 }), "quest", "quest item"); eq(L.KeepReason(1, { classID = 7, bindType = 1 }), "bound", "soulbound")
+eq(L.KeepReason(1, { classID = 7, bindType = 0 }), nil, "a plain trade good sells"); eq(L.KeepReason(1, nil, { [1] = true }), "kept", "marked Keep")
+eq(L.KeepReason(nil, nil, {}), nil, "nothing")
+
+-- 0.4.0: the Ledger says why, prices the product at the realised sale, knows a skill-up
+local ledgerPrices = {
+  [2840] = { ah = 100, now = 100, sells = "fast" },                                 -- Copper Bar
+  [2880] = { vendor = 20 },                                                           -- Weak Flux
+  [2844] = { ah = 1800, now = 1800, anchor = 1330, sells = "fast", speed = "fast", perDay = 2 }, -- Heavy Copper Maul: listed 18s, sells 13s30
+  [3481] = { ah = 13400, anchor = 13400, sells = "slow", speed = "slow", perDay = 0.3 },        -- Hard Gold Boots
+  [2862] = { ah = 50, now = 50, sells = nil },                                          -- Rough Sharpening Stone
+  [2835] = { vendor = 10 },                                                            -- Rough Stone
+  [9000] = { ah = 5000, anchor = 5000, sells = "fast" },
+}
+local function lp(id) return ledgerPrices[id] end
+local maul = L.RecipeProfit({ out = 2844, n = 1, r = { { id = 2840, q = 6 }, { id = 2880, q = 2 } } }, lp)
+eq(maul.unit, 1330, "the product is worth what it really sells for"); near(maul.profit, 1330 * 0.95 - 640, "profit against the realised price")
+eq(maul.signal, "Wait", "6s on a 6s 40c craft is not worth his time"); eq(maul.reason, "Small gain", "and it says so")
+local bigMaul = L.RecipeProfit({ out = 2844, n = 1, r = { { id = 2840, q = 1 } } }, lp)
+eq(bigMaul.signal, "Make", "a real margin makes"); eq(bigMaul.reason, nil, "no excuse needed")
+local boots = L.RecipeProfit({ out = 3481, n = 1, r = { { id = 9000, q = 1 } } }, lp)
+eq(boots.signal, "Make", "slow but worth it"); eq(boots.reason, "Slow seller", "and it says so")
+local sharpening = L.RecipeProfit({ out = 2862, n = 1, r = { { id = 2835, q = 1 } } }, lp)
+eq(sharpening.signal, "Wait", "an unproven product waits"); eq(sharpening.reason, "Unproven", "with the reason")
+local small = L.RecipeProfit({ out = 2840, n = 1, r = { { id = 2835, q = 1 } } }, lp)
+eq(small.signal, "Wait", "a tiny gain waits"); eq(small.reason, "Small gain", "small gain reason")
+local loss = L.RecipeProfit({ out = 2862, n = 1, r = { { id = 2840, q = 2 } } }, lp)
+eq(loss.signal, "Skip", "a loss is skipped"); eq(loss.reason, "Loss", "loss reason")
+local skill = L.RecipeProfit({ out = 2862, n = 1, r = { { id = 2840, q = 1 } }, skill = true }, lp)
+eq(skill.signal, "Skill-up", "a teaching recipe that costs about nothing is a skill-up")
+local costlySkill = L.RecipeProfit({ out = 2862, n = 1, r = { { id = 9000, q = 1 } }, skill = true }, lp)
+eq(costlySkill.signal, "Skip", "a skill-up that burns 50s is not one")
+local dead = L.RecipeProfit({ out = 9000, n = 1, r = { { id = 2835, q = 1 } } }, function(id) if id == 9000 then return { anchor = 5000, sells = "fast", speed = "dead" } end return lp(id) end)
+eq(dead.reason, "Dead", "dead product named")
+local kept, hid = L.LedgerAction({ maul, bigMaul, boots, sharpening, small, loss, skill })
+eq(#kept, 3, "Make and Skill-up only"); eq(hid, 4, "four hidden")
+local bagKept, bagHid = L.BagAction({ { word = "Post", sells = "fast" }, { word = "Post", sells = nil }, { word = "Vendor", value = 50 }, { word = "Vendor", value = 0 }, { word = "Hold", held = true }, { word = "Hold" }, { word = "Keep" } })
+eq(#bagKept, 3, "only rows with an action"); eq(bagHid, 4, "the rest hidden")
+
+-- 0.4.0: never sell his tools
+eq(L.KeepReason(5956), "tool", "blacksmith hammer is a tool"); eq(L.KeepReason(2901), "tool", "mining pick")
+eq(L.KeepReason(6948), "hearth", "hearthstone"); eq(L.KeepReason(6256, { classID = 2, subClassID = 20 }), "pole", "a fishing pole")
+eq(L.KeepReason(1, { classID = 12 }), "quest", "quest item"); eq(L.KeepReason(1, { classID = 7, bindType = 1 }), "bound", "soulbound")
+eq(L.KeepReason(1, { classID = 7, bindType = 0 }), nil, "a plain trade good sells"); eq(L.KeepReason(1, nil, { [1] = true }), "kept", "marked Keep")
+eq(L.KeepReason(nil, nil, {}), nil, "nothing")
+
+-- 0.4.0: one sentence per call, rounded money, where to buy, groups
+eq(L.RoundMoney(5499), "55s", "copper rounds away in a sentence"); eq(L.RoundMoney(119880), "11g 99s", "gold rounds to silver")
+eq(L.RoundMoney(53), "53c", "small coppers stay"); eq(L.RoundMoney(950), "9s 50c", "under 10s stays exact"); eq(L.RoundGain(5499), "+55s", "rounded gain")
+local friday = os.time({ year = 2026, month = 11, day = 27, hour = 12 })
+eq(L.Sentence({ act = "buy", qty = 5, price = 1900, sellAt = 4500, sellBy = friday }, "Basilisk Brain"), "Buy 5 Basilisk Brain under 19s \194\183 sell ~45s Fri", "buy sentence")
+eq(L.Sentence({ act = "post", qty = 40, price = 53 }, "Mithril Head Trout"), "Post 40 Mithril Head Trout at 53c", "post sentence")
+eq(L.Sentence({ act = "hold", sellAt = 1400, by = "Thu" }, "Mithril Bar"), "Hold Mithril Bar \194\183 ~14s Thu", "hold sentence")
+eq(L.Sentence({ act = "vendor", qty = 55 }, "Catfish"), "Sell 55 Catfish to a vendor", "vendor sentence")
+eq(L.Sentence({ act = "visit", where = { name = "Kelsey Yance" } }), "Visit Kelsey Yance", "visit sentence")
+eq(L.Sentence({ act = "craft", qty = 5 }, "Solid Grinding Stone"), "Craft 5 Solid Grinding Stone", "craft sentence")
+eq(L.Sentence({ key = "farm" }, "Mithril Ore"), "Farm Mithril Ore", "farm sentence")
+eq(L.Sentence({ act = "learn", price = 35000 }, "Plans: Golden Scale Coif"), "Get Plans: Golden Scale Coif for 3g 50s", "learn sentence")
+eq(L.Sentence({ act = "post", qty = 5, price = 4600, live = true }, "Basilisk Brain"), "Sell now: Post 5 Basilisk Brain at 46s", "live sell sentence")
+eq(L.Sentence({ act = "buy", price = 1900, test = true }, "X"), "Buy X under 19s \194\183 try", "probe tag in the sentence")
+local whereCall = { act = "visit", where = { npc = 5, name = "Kelsey Yance", zone = "Undercity", mapId = 1458, x = 47.2, y = 61.4, limited = true } }
+local whereText, wherePoint = L.Where(whereCall)
+eq(whereText, "Kelsey Yance \194\183 Undercity 47, 61 \194\183 limited", "where line"); eq(wherePoint.map, 1458, "map point")
+local visited = { map = 1458, x = 0.5, y = 0.6, name = "Kelsey Yance" }
+local vText, vPoint = L.Where(whereCall, visited, function() return "Undercity" end)
+eq(vText, "Kelsey Yance \194\183 Undercity 50, 60 \194\183 limited", "his own visit wins over the database"); eq(vPoint.x, 50, "point from the visit")
+eq(L.Where({ act = "buy" }), nil, "no where")
+eq(L.Where({ where = { mapId = 1, x = 0.25, y = 0.75 } }) ~= nil, true, "fractions accepted")
+eq(L.RiskColor("high")[1], 1, "risk red"); eq(L.RiskColor(nil), nil, "no risk no dot")
+local grouped = L.TodayGroups({ { act = "buy", call = "a" }, { act = "hold", call = "h" }, { key = "farm", act = "farm", call = "f" }, { act = "visit", tier = 2, call = "v2" }, { act = "visit", tier = 1, call = "v1" } })
+eq(#grouped.now, 2, "buy and the near visit now"); eq(#grouped.holding, 1, "the hold"); eq(#grouped.later, 2, "farm and the detour later")
+local vcalls = {
+  { act = "visit", call = "v1", gain = 5000, where = { npc = 5, name = "Kelsey Yance", zone = "Undercity", mapId = 1458, x = 47, y = 61 } },
+  { act = "learn", call = "l1", gain = 7000, npc = 5, where = { npc = 5, name = "Kelsey Yance", zone = "Undercity", mapId = 1458, x = 47, y = 61 } },
+  { act = "visit", call = "v2", gain = 20000, where = { npc = 9, name = "Far Seller", zone = "Thousand Needles", mapId = 1441, x = 10, y = 10 } },
+  { act = "visit", call = "v3", gain = 100, done = 1, where = { npc = 9 } },
+  { act = "buy", call = "b", gain = 999 },
+}
+local groups = L.VisitGroups(vcalls, {}, 1458)
+eq(#groups, 2, "two sellers"); eq(groups[1].name, "Kelsey Yance", "his own zone first"); eq(groups[1].n, 2, "two items there"); eq(groups[1].gain, 12000, "gain summed")
+eq(groups[2].name, "Far Seller", "the far one next"); eq(groups[2].n, 1, "done calls do not count")
+eq(L.VisitGroups(vcalls, {}, nil)[1].name, "Far Seller", "no zone known: by gain")
+eq(L.VisitGroups(vcalls, { [5] = { name = "Kelsey Yance", map = 1458, x = 0.47, y = 0.61 } }, 1458, function() return "Undercity" end)[1].x, 47, "his visit's point")
+
+-- 0.4.0: forecasts, flips that read like a plan, holding status, live flips
+local fri = os.time({ year = 2026, month = 11, day = 27, hour = 12 })
+local fcItem = { sells = "fast", fc = { target = 4500, days = 3, by = fri, conf = 70, low = 1500, why = "Weekend demand" } }
+local fc = L.Forecast(fcItem)
+eq(fc.target, 4500, "forecast target"); eq(fc.conf, 0.7, "percent becomes a fraction"); eq(fc.low, 1500, "floor")
+eq(L.Forecast({ fc = { conf = 0.5 } }), nil, "no target, no forecast"); eq(L.Forecast(nil), nil, "no item")
+eq(L.Forecast({ fc = { target = 10, conf = 0.4 } }).conf, 0.4, "fraction kept")
+eq(L.DayName(fri), "Fri", "weekday from a time"); eq(L.DayName("Thu"), "Thu", "weekday word kept"); eq(L.DayName(nil), nil, "no day")
+eq(L.DaysLeft(fri, fri - 3 * 86400), 3, "three days left"); eq(L.DaysLeft("Fri", fri), nil, "a word has no count")
+local flipCall = { act = "buy", key = "buy", id = 1, qty = 5, price = 1900, sellAt = 4500, sellBy = fri }
+eq(L.FlipText(flipCall), "\226\134\146 sell ~45s \194\183 by Fri", "flip plan text")
+eq(L.FlipText({ act = "hold", sellAt = 1400, by = "Thu" }), "~14s by Thu", "hold plan text")
+eq(L.FlipText({ act = "buy", price = 10 }), nil, "no target, no plan")
+eq(L.FlipText({ act = "buy", price = 10 }, fc), "\226\134\146 sell ~45s \194\183 by Fri", "the item's forecast fills in")
+eq(L.FlipNote(flipCall, fc), "+1g 18s if it rises \194\183 conf 70%", "flip note with the lot's gain")
+eq(L.FlipNote({ act = "buy", price = 1900 }, nil), nil, "no target, no note")
+eq(select(1, L.HoldStatus(fc, 4600, fri - 86400)), "Sell now", "live at the target")
+eq(select(1, L.HoldStatus(fc, 1400, fri - 86400)), "Below floor \194\183 sell", "live under the floor")
+eq(select(1, L.HoldStatus(fc, 3000, fri + 86400)), "Late", "past by")
+local word, left = L.HoldStatus(fc, 3000, fri - 2 * 86400)
+eq(word, "On track", "on track"); eq(left, 2, "two days left")
+eq(L.HoldStatus(nil, 100, fri), nil, "no forecast, no status")
+local lf = L.LiveFlip(1, fcItem, 1900, { budget = 100300, name = "Basilisk Brain" })
+eq(lf ~= nil, true, "a live price under 80% of the target is a flip")
+eq(lf.call, "live:buy:1", "stable live id"); eq(lf.qty, 20, "lot capped at 20"); eq(lf.sellAt, 4500, "sell target carried"); eq(lf.live, true, "marked live")
+eq(L.LiveFlip(1, fcItem, 3700, { budget = 100300 }), nil, "not cheap enough against the target")
+eq(L.LiveFlip(1, fcItem, 1900, { budget = 1000 }), nil, "over the budget per unit")
+eq(L.LiveFlip(1, { sells = "fast", fc = { target = 4500, conf = 0.4 } }, 1900, {}), nil, "a weak forecast is no flip")
+eq(L.LiveFlip(1, { fc = { target = 4500, conf = 0.9 } }, 1900, {}), nil, "the verdict still applies (no sells word)")
+eq(L.LiveFlip(1, { sells = "fast", speed = "dead", fc = { target = 4500, conf = 0.9 } }, 1900, {}), nil, "dead items never flip")
+eq(L.LiveFlip(1, fcItem, 1900, { budget = 4000 }).qty, 2, "the budget sizes the lot")
+local ls = L.LiveSell(1, fcItem, 4600, 5, { name = "Basilisk Brain" })
+eq(ls.act, "post", "a hit target is a sell call"); eq(ls.price, 4600, "at the live price"); eq(ls.call, "live:sell:1", "stable id")
+eq(L.LiveSell(1, fcItem, 4000, 5), nil, "under the target: keep holding")
+local carried = L.Calls({ buy = { { id = 1, call = "f1", sellAt = 4500, sellBy = fri, price = 1900 } }, hold = { { id = 2, call = "h1", sellAt = 1400, by = "Thu" } } }, now)
+eq(carried[1].sellAt, 4500, "sellAt read"); eq(carried[2].by, "Thu", "by read")
+eq(L.RulesFrom({ buyBelow = 0.75 }).buyBelow, 0.75, "buyBelow rule read")
+
 -- The Deals page filter: the analyser's verdicts, the budget, slow sellers
 local function mkDeal(id, now, usual, sells, units)
   local gain = usual * 0.95 - now
@@ -152,16 +312,31 @@ local pageDeals = {
   mkDeal(11, 500, 1200, "fast"),           -- already a buy call on the sheet
 }
 local keptDeals, hiddenN = L.DealFilter(pageDeals, { budget = 100300, item = item, taken = { [11] = true } })
-eq(#keptDeals, 2, "two deals survive"); eq(hiddenN, 9, "nine hidden")
-eq(keptDeals[1].id, 9, "the cheap slow one ranks first by lot gain")
-eq(keptDeals[2].id, 1, "the fast one"); eq(keptDeals[2].usual, 1500, "the analyser's level is the usual"); eq(keptDeals[2].rawUsual, 1400, "the raw usual kept aside")
+eq(#keptDeals, 1, "one deal survives: the one the analyser vouches for"); eq(hiddenN, 10, "ten hidden")
+eq(#L.DealFilter({ mkDeal(9, 2000, 5000, "slow") }, { budget = 100300, item = function() return { speed = "slow", sells = "slow", anchor = 5000 } end }), 1, "a cheap slow one the analyser knows is shown")
+eq(keptDeals[1].id, 1, "the fast one"); eq(keptDeals[1].usual, 1500, "the analyser's level is the usual"); eq(keptDeals[1].rawUsual, 1400, "the raw usual kept aside")
 local keptAll = L.DealFilter(pageDeals, { budget = 100300, item = item, showUnproven = true })
 eq(#keptAll, 5, "unproven: slow and unknown sellers shown, verdicts and budget still apply")
 local noBudget = L.DealFilter(pageDeals, { item = item })
-eq(#noBudget, 2, "without a budget slow sellers stay hidden, fast ones stay"); eq(noBudget[1].id == 1 or noBudget[1].id == 11, true, "a fast one")
+eq(#noBudget, 1, "without a budget slow sellers stay hidden; the vouched fast one stays"); eq(noBudget[1].id, 1, "the fast one")
 local levelOut = L.DealFilter({ mkDeal(12, 1400, 2500, "fast") }, { item = function() return { sells = "fast", level = 1500 } end })
 eq(#levelOut, 0, "the analyser's level says it is not cheap: out")
 eq(L.ItemVerdict(nil), true, "no verdict: fine"); eq(select(2, L.ItemVerdict({ speed = "dead" })), "dead", "dead reason"); eq(select(2, L.ItemVerdict({ sells = "fast", tiny = true })), "tiny", "tiny reason")
+-- Elixir of Holy Power: listed at 55s69 against a 1g40 "usual" built on listings; supply 3 -> 119,
+-- the realised sale price is 38s. A crash, never a deal.
+local elixir = mkDeal(3383, 5569, 14000, "fast", 20)
+local crashed = L.DealFilter({ elixir }, { budget = 100300, item = function() return { anchor = 3800, level = 9000, speed = "fast", band = "crashing", sells = "fast" } end })
+eq(#crashed, 0, "the crash is hidden")
+local anchored = L.DealFilter({ mkDeal(3383, 2000, 14000, "fast", 20) }, { budget = 100300, item = function() return { anchor = 3800, level = 9000, speed = "fast", sells = "fast" } end })
+eq(anchored[1].usual, 3800, "usual is the realised sale price, not the listing"); near(anchored[1].gain, 3800 * 0.95 - 2000, "gain against the anchor")
+local noVerdict = L.DealFilter({ mkDeal(3383, 5569, 14000, "fast", 20) }, { budget = 100300, item = function() return nil end })
+eq(#noVerdict, 0, "no verdict: unproven, hidden"); eq(noVerdict ~= nil and select(2, L.DealFilter({ mkDeal(3383, 5569, 14000, "fast", 20) }, { item = function() return nil end })), 1, "counted as hidden")
+eq(#L.DealFilter({ mkDeal(3383, 5569, 14000, "fast", 20) }, { item = function() return nil end, showUnproven = true }), 1, "shown only under Unproven")
+local nobought = L.DealFilter({ mkDeal(3383, 2000, 14000, "fast", 20) }, { item = function() return { anchor = 3800, speed = "fast", sells = "fast" } end, nobuy = function(id) return id == 3383 and "crash" or nil end })
+eq(#nobought, 0, "the no-buy list wins")
+local speedWord = L.DealFilter({ mkDeal(1, 600, 1400, "fast") }, { item = function() return { anchor = 1500, speed = "slow", sells = "fast" } end, budget = 100300 })
+eq(speedWord[1].sells, "slow", "Fast / Slow comes from the analyser's speed")
+eq(L.SpeedLevel({ speed = "dead" }), nil, "dead has no level"); eq(L.SpeedLevel({ sells = "fast" }), "fast", "no speed: the sells word")
 eq(select(2, L.ItemVerdict({})), "unproven", "no sells word")
 
 -- Vendor flips -------------------------------------------------------------

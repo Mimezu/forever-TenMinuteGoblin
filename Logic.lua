@@ -28,6 +28,9 @@ L.Rules = {
   holdBelow = 0.75,      -- today under 75% of usual: hold
   postAbove = 0.90,      -- today at 90% of usual or more: post
   fastCoverage = 0.6,    -- seen on 60% of the window's days
+  buyBelow = 0.8,        -- a live price under 80% of the forecast target: buy for the rise
+  minConf = 0.6,         -- a forecast counts from 60% confidence
+  skillCost = 200,       -- a skill-up craft may cost up to 2s after selling the product
 }
 
 -- The analyser owns the thresholds (TenMinuteGoblinData.rules); the table
@@ -37,7 +40,7 @@ L.RULE_NAMES = { cut = "cut", minGain = "minGain", minLot = "minLot", lotSize = 
   minQty = "minQty", maxSpread = "maxSpread", maxAge = "maxAge", buyRatio = "discount", discount = "discount",
   vendorRatio = "merchantRatio", flipMinGain = "flipMinGain", merchantMinGain = "merchantMinGain",
   craftMinProfit = "craftMinProfit", craftMargin = "craftMargin", holdBelow = "holdBelow", postAbove = "postAbove",
-  fastCoverage = "fastCoverage" }
+  fastCoverage = "fastCoverage", buyBelow = "buyBelow", minConf = "minConf" }
 function L.RulesFrom(given)
   local rules = {}
   for k, v in pairs(L.Rules) do rules[k] = v end
@@ -89,6 +92,23 @@ function L.MoneyColor(copper)
   return (L.Money(copper):gsub("(%d+)([gsc])", function(n, unit)
     return "|cff" .. colors[unit] .. n .. unit .. "|r"
   end))
+end
+
+-- Money for a sentence: whole silver from 10s up ("54s 99c" -> "55s",
+-- "1g 19s 80c" -> "1g 20s"), coppers only under 10s. Exact money stays in
+-- tooltips and AH actions.
+function L.RoundMoney(copper)
+  if type(copper) ~= "number" then return "?" end
+  local sign = copper < 0 and -1 or 1
+  local c = math.abs(copper)
+  if c >= 1000 then c = math.floor(c / 100 + 0.5) * 100 end
+  return L.Money(sign * c)
+end
+
+-- Signed and rounded for a sentence.
+function L.RoundGain(copper)
+  if type(copper) ~= "number" then return "?" end
+  return (copper >= 0 and "+" or "") .. L.RoundMoney(copper)
 end
 
 -- Signed: "+1g 20s" / "-3s".
@@ -333,6 +353,108 @@ end
 -- Vendor flips
 ---------------------------------------------------------------------------
 
+---------------------------------------------------------------------------
+-- Forecasts: buy today, it is cheap, it will rise
+---------------------------------------------------------------------------
+
+-- items[id].fc = { target, days, by, conf, low, why } normalised: conf as a
+-- fraction, by as given (a unix time or a weekday word). nil without a target.
+function L.Forecast(item)
+  local fc = type(item) == "table" and item.fc
+  if type(fc) ~= "table" or type(fc.target) ~= "number" or fc.target <= 0 then return nil end
+  local conf = tonumber(fc.conf)
+  if conf and conf > 1 then conf = conf / 100 end
+  return { target = fc.target, days = tonumber(fc.days), by = fc.by, conf = conf, low = tonumber(fc.low), why = fc.why }
+end
+
+-- "Fri" from a unix time, the word itself when `by` is one; nil without.
+function L.DayName(by, dateFn)
+  if type(by) == "string" then return by ~= "" and by or nil end
+  if type(by) ~= "number" then return nil end
+  dateFn = dateFn or date or os.date
+  return dateFn("%a", by)
+end
+
+-- Days until `by` (a unix time), rounded; nil when `by` is a word or missing.
+function L.DaysLeft(by, now)
+  if type(by) ~= "number" or type(now) ~= "number" then return nil end
+  return math.floor((by - now) / L.DAY + 0.5)
+end
+
+-- The row's plan after the verb: a flip "→ sell ~45s · by Fri", a hold
+-- "~14s by Thu". nil when the call carries no target.
+function L.FlipText(call, fc)
+  local target = tonumber(call.sellAt) or (fc and fc.target)
+  if not target then return nil end
+  local by = L.DayName(call.sellBy or call.by or (fc and fc.by))
+  if call.act == "hold" then
+    return "~" .. L.Money(target) .. (by and (" by " .. by) or "")
+  end
+  return "\226\134\146 sell ~" .. L.Money(target) .. (by and (" \194\183 by " .. by) or "")
+end
+
+-- "+1g 30s if it rises · conf 70%": the gain of the lot at the target.
+function L.FlipNote(call, fc, qty)
+  local target = tonumber(call.sellAt) or (fc and fc.target)
+  local price = tonumber(call.price)
+  if not (target and price) then return nil end
+  qty = tonumber(qty or call.qty) or 1
+  local gain = (target * L.AH_CUT - price) * qty
+  local text = L.Gain(gain) .. " if it rises"
+  local conf = fc and fc.conf
+  if conf then text = text .. " \194\183 conf " .. math.floor(conf * 100 + 0.5) .. "%" end
+  return text
+end
+
+-- A held lot against its forecast and the live price: "Sell now" (live at
+-- the target), "Below floor · sell" (under the floor), "Late" (past by),
+-- else "On track". Returns word, daysLeft.
+function L.HoldStatus(fc, live, now)
+  if not fc then return nil end
+  local left = L.DaysLeft(fc.by, now)
+  if type(live) == "number" and live >= fc.target then return "Sell now", left end
+  if type(live) == "number" and fc.low and live < fc.low then return "Below floor \194\183 sell", left end
+  if left ~= nil and left < 0 then return "Late", left end
+  return "On track", left
+end
+
+-- A live price under the forecast target: a flip call made on the spot.
+-- opts = { budget, verdict (L.ItemVerdict result), name }. nil unless the
+-- forecast is confident, the item passes, and the price fits the budget.
+function L.LiveFlip(itemID, item, now, opts, rules)
+  rules = rules or L.Rules
+  opts = opts or {}
+  local fc = L.Forecast(item)
+  if not fc or type(now) ~= "number" or now <= 0 then return nil end
+  if (fc.conf or 0) < (rules.minConf or 0.6) then return nil end
+  if opts.verdict == false or not L.ItemVerdict(item) then return nil end
+  if now > fc.target * (rules.buyBelow or 0.8) then return nil end
+  if type(opts.budget) == "number" and opts.budget > 0 and now > opts.budget then return nil end
+  local qty = 1
+  if type(opts.budget) == "number" and opts.budget > 0 then
+    qty = math.max(1, math.min(rules.lotSize or 20, math.floor(opts.budget / now)))
+  end
+  local gain = (fc.target * L.AH_CUT - now) * qty
+  if gain < (rules.minGain or 0) then return nil end
+  return {
+    call = "live:buy:" .. tostring(itemID), key = "buy", act = "buy", id = itemID, name = opts.name,
+    price = now, qty = qty, sellAt = fc.target, sellBy = fc.by, gain = gain, why = fc.why or "Forecast",
+    minutes = L.ACT_MINUTES.buy, tier = 1, live = true, order = 0,
+  }
+end
+
+-- A hold whose target the live price reached: a sell call made on the spot.
+function L.LiveSell(itemID, item, live, qty, opts)
+  local fc = L.Forecast(item)
+  if not fc or type(live) ~= "number" or live < fc.target then return nil end
+  opts = opts or {}
+  return {
+    call = "live:sell:" .. tostring(itemID), key = "sell", act = "post", id = itemID, name = opts.name,
+    price = live, qty = qty, gain = qty and (live * L.AH_CUT * qty) or nil, why = "Target hit",
+    minutes = L.ACT_MINUTES.post, tier = 1, live = true, order = 0,
+  }
+end
+
 -- The analyser's verdict on one item (TenMinuteGoblinData.items[id]):
 -- speed "dead", band "crashing", poison, tiny, or no sells word = never a
 -- deal. Returns false, reason when the item is out.
@@ -352,6 +474,15 @@ end
 -- Per unit over the budget: out. The analyser's verdict: out. Its level /
 -- anchor replaces the raw usual. Slow sellers only under Unproven or when
 -- cheap against the budget (a quarter). Returns kept (ranked), hidden count.
+-- The analyser's speed word as the sells level: "fast" | "slow" | nil (dead).
+function L.SpeedLevel(item)
+  if type(item) ~= "table" then return nil end
+  if item.speed == "dead" then return nil end
+  if item.speed == "fast" then return "fast" end
+  if item.speed ~= nil then return "slow" end
+  return item.sells
+end
+
 function L.DealFilter(deals, opts, rules)
   opts = opts or {}
   rules = rules or L.Rules
@@ -359,9 +490,16 @@ function L.DealFilter(deals, opts, rules)
   for _, deal in ipairs(deals or {}) do
     local item = opts.item and opts.item(deal.id) or nil
     local ok = not (opts.taken and opts.taken[deal.id])
+    -- the analyser's no-buy list: never, whatever the live dip says
+    local nobuy = opts.nobuy and opts.nobuy(deal.id) or nil
+    if ok and nobuy then ok = false; deal.nobuy = nobuy end
     if ok and item then
       ok = L.ItemVerdict(item)
-      local level = tonumber(item.level or item.anchor)
+      -- Fast / Slow is the analyser's word, never a live proxy
+      deal.sells = L.SpeedLevel(item)
+      -- "Usual" for buying = the realised sale price (anchor), else the level;
+      -- never the raw listing price
+      local level = tonumber(item.anchor or item.level)
       if ok and level and level > 0 then
         deal.usual, deal.rawUsual = level, deal.rawUsual or deal.usual
         deal.gain = level * L.AH_CUT - deal.now
@@ -370,6 +508,10 @@ function L.DealFilter(deals, opts, rules)
         deal.score = deal.lot * L.SellWeight(deal.sells)
         if deal.gain < rules.minGain or deal.now > level * (1 - rules.discount) then ok = false end
       end
+    elseif ok and opts.item then
+      -- no verdict from the analyser: unproven, whatever Auctionator's proxy said
+      deal.sells = nil
+      deal.rawSells = deal.rawSells or deal.sells
     end
     if ok and type(opts.budget) == "number" and opts.budget > 0 and deal.now > opts.budget then ok = false end
     if ok and deal.sells == nil and not opts.showUnproven then ok = false end
@@ -510,12 +652,17 @@ function L.RecipeProfit(recipe, price, rules, stock)
   end
   local out = price(recipe.out) or {}
   local made = recipe.n or 1
-  local result = { cost = cost, incomplete = incomplete, sellsLevel = out.sells }
-  local value = out.now
-  if out.level and (value == nil or out.level < value) then value = out.level end
-  value = value or out.ah
+  local result = { cost = cost, incomplete = incomplete, sellsLevel = out.sells, perDay = out.perDay }
+  -- the product sells for what it really fetches: the analyser's realised
+  -- sale price (anchor), else the lower of live and its level, else usual
+  local value = out.anchor
   if not value then
-    result.signal = "Skip"
+    value = out.now
+    if out.level and (value == nil or out.level < value) then value = out.level end
+    value = value or out.ah
+  end
+  if not value then
+    result.signal, result.reason = "Skip", "No price"
     return result
   end
   touch(out)
@@ -523,19 +670,59 @@ function L.RecipeProfit(recipe, price, rules, stock)
   result.unit = value
   result.sells = value * made
   result.profit = result.sells * L.AH_CUT - cost
+  -- a skill-up: the recipe still teaches (optimal / medium) and the craft
+  -- costs him about nothing after selling the product
+  local skillUp = recipe.skill == true and not incomplete and result.profit >= -(rules.skillCost or 200)
   if incomplete then
-    result.signal = "Wait"
+    result.signal, result.reason = "Wait", "Cost ?"
+  elseif skillUp and not (result.profit >= rules.craftMinProfit and result.profit >= cost * rules.craftMargin and out.sells ~= nil) then
+    result.signal, result.reason = "Skill-up", "Skill-up"
   elseif result.profit <= 0 then
-    result.signal = "Skip"
-  elseif result.profit >= rules.craftMinProfit and result.profit >= cost * rules.craftMargin and out.sells ~= nil then
-    result.signal = "Make"
+    result.signal, result.reason = "Skip", "Loss"
+  elseif out.sells == nil or out.speed == "dead" then
+    result.signal, result.reason = "Wait", out.speed == "dead" and "Dead" or "Unproven"
+  elseif out.sells == "slow" then
+    if result.profit >= rules.craftMinProfit and result.profit >= cost * rules.craftMargin then
+      result.signal, result.reason = "Make", "Slow seller"
+    else
+      result.signal, result.reason = "Wait", "Slow seller"
+    end
+  elseif result.profit < rules.craftMinProfit then
+    result.signal, result.reason = "Wait", "Small gain"
+  elseif result.profit < cost * rules.craftMargin then
+    result.signal, result.reason = "Wait", "Thin margin"
   else
-    result.signal = "Wait"
+    result.signal, result.reason = "Make", nil
   end
   return result
 end
 
-local SIGNAL_ORDER = { Make = 1, Wait = 2, Skip = 3 }
+-- The rows worth an action: Make and Skill-up. Returns kept, hidden count.
+function L.LedgerAction(rows)
+  local kept, hidden = {}, 0
+  for _, r in ipairs(rows or {}) do
+    if r.signal == "Make" or r.signal == "Skill-up" then table.insert(kept, r) else hidden = hidden + 1 end
+  end
+  return kept, hidden
+end
+
+-- Bag rows worth an action: Post / Vendor with a known seller (Post only
+-- when the item sells), Hold only when the forecast says it rises or a flip
+-- holds it. Returns kept, hidden count.
+function L.BagAction(rows)
+  local kept, hidden = {}, 0
+  for _, r in ipairs(rows or {}) do
+    local keep = false
+    if r.word == "Vendor" then keep = (r.value or 0) > 0
+    elseif r.word == "Post" then keep = r.sells ~= nil
+    elseif r.word == "Hold" then keep = r.held == true or r.call ~= nil or r.fc ~= nil
+    end
+    if keep then table.insert(kept, r) else hidden = hidden + 1 end
+  end
+  return kept, hidden
+end
+
+local SIGNAL_ORDER = { Make = 1, ["Skill-up"] = 2, Wait = 3, Skip = 4 }
 
 -- rows: { signal, profit, name }. Make first, then by profit.
 function L.RankRecipes(rows)
@@ -551,6 +738,68 @@ function L.RankRecipes(rows)
 end
 
 ---------------------------------------------------------------------------
+---------------------------------------------------------------------------
+-- Never sell: his tools, poles, the hearthstone, quest and bound items,
+-- and anything he marked Keep
+---------------------------------------------------------------------------
+L.NEVER_SELL = {
+  [5956] = "tool",  -- Blacksmith Hammer
+  [2901] = "tool",  -- Mining Pick
+  [7005] = "tool",  -- Skinning Knife
+  [6219] = "tool",  -- Arclight Spanner
+  [10498] = "tool", -- Gyromatic Micro-Adjustor
+  [9149] = "tool",  -- Philosopher's Stone
+  [4471] = "tool",  -- Flint and Tinder
+  [4470] = "tool",  -- Simple Wood
+  [6948] = "hearth", -- Hearthstone
+}
+L.CLASS_WEAPON, L.SUBCLASS_FISHING_POLE, L.CLASS_QUEST = 2, 20, 12
+
+-- Why an item is never sold, or nil. info = { classID, subClassID, bindType,
+-- quality } from the client; keep = TenMinuteGoblinDB.keep.
+function L.KeepReason(itemID, info, keep)
+  if type(keep) == "table" and itemID ~= nil and keep[itemID] then return "kept" end
+  local fixed = L.NEVER_SELL[itemID]
+  if fixed then return fixed end
+  if type(info) == "table" then
+    if info.classID == L.CLASS_WEAPON and info.subClassID == L.SUBCLASS_FISHING_POLE then return "pole" end
+    if info.classID == L.CLASS_QUEST then return "quest" end
+    if info.bindType == 1 or info.bindType == 4 then return "bound" end
+  end
+  return nil
+end
+
+---------------------------------------------------------------------------
+-- Never sell: his tools, poles, the hearthstone, quest and bound items,
+-- and anything he marked Keep
+---------------------------------------------------------------------------
+L.NEVER_SELL = {
+  [5956] = "tool",  -- Blacksmith Hammer
+  [2901] = "tool",  -- Mining Pick
+  [7005] = "tool",  -- Skinning Knife
+  [6219] = "tool",  -- Arclight Spanner
+  [10498] = "tool", -- Gyromatic Micro-Adjustor
+  [9149] = "tool",  -- Philosopher's Stone
+  [4471] = "tool",  -- Flint and Tinder
+  [4470] = "tool",  -- Simple Wood
+  [6948] = "hearth", -- Hearthstone
+}
+L.CLASS_WEAPON, L.SUBCLASS_FISHING_POLE, L.CLASS_QUEST = 2, 20, 12
+
+-- Why an item is never sold, or nil. info = { classID, subClassID, bindType,
+-- quality } from the client; keep = TenMinuteGoblinDB.keep.
+function L.KeepReason(itemID, info, keep)
+  if type(keep) == "table" and itemID ~= nil and keep[itemID] then return "kept" end
+  local fixed = L.NEVER_SELL[itemID]
+  if fixed then return fixed end
+  if type(info) == "table" then
+    if info.classID == L.CLASS_WEAPON and info.subClassID == L.SUBCLASS_FISHING_POLE then return "pole" end
+    if info.classID == L.CLASS_QUEST then return "quest" end
+    if info.bindType == 1 or info.bindType == 4 then return "bound" end
+  end
+  return nil
+end
+
 -- Sell helper
 ---------------------------------------------------------------------------
 
@@ -679,6 +928,10 @@ function L.Calls(advice, now, outcomes, sessionStart, mode, keep)
             risk = row.risk,
             name = row.name,
             from = row.from,
+            sellAt = tonumber(row.sellAt),
+            sellBy = row.sellBy,
+            by = row.by,
+            npc = row.npc or (type(row.where) == "table" and row.where.npc) or nil,
             who = row.who,
             where = row.where,
             hold = row.hold,
@@ -776,6 +1029,141 @@ function L.CallText(call)
     text = text .. sep .. L.Money(call.price)
   end
   return text
+end
+
+-- One sentence per call, in his words, the price in it:
+--   "Buy 5 Basilisk Brain under 19s · sell ~45s Fri"
+--   "Post 40 Mithril Head Trout at 53c"   "Hold Mithril Bar · ~14s Thu"
+--   "Sell 55 Catfish to a vendor"          "Visit Kelsey Yance"
+--   "Craft 5 Solid Grinding Stone"         "Farm Mithril Ore"
+--   "Get Plans: Golden Scale Coif for 3g 50s"
+-- A live sell: "Sell now: Post 5 Basilisk Brain at 46s".
+function L.Sentence(call, name, fc)
+  local act = call.act or L.ADVICE_ACTS[call.key] or "buy"
+  name = name or call.name or (call.id and ("#" .. call.id)) or ""
+  local qty = (type(call.qty) == "number" and call.qty > 0) and (call.qty .. " ") or ""
+  local price = type(call.price) == "number" and call.price > 0 and L.RoundMoney(call.price) or nil
+  local text
+  if act == "buy" then
+    text = "Buy " .. qty .. name .. (price and (" under " .. price) or "")
+    local target = tonumber(call.sellAt) or (fc and fc.target)
+    if target then
+      local by = L.DayName(call.sellBy or (fc and fc.by))
+      text = text .. " \194\183 sell ~" .. L.RoundMoney(target) .. (by and (" " .. by) or "")
+    end
+  elseif act == "post" then
+    text = "Post " .. qty .. name .. (price and (" at " .. price) or "")
+    if call.live then text = "Sell now: " .. text end
+  elseif act == "hold" then
+    text = "Hold " .. name
+    local target = tonumber(call.sellAt) or (fc and fc.target)
+    if target then
+      local by = L.DayName(call.by or call.sellBy or (fc and fc.by))
+      text = text .. " \194\183 ~" .. L.RoundMoney(target) .. (by and (" " .. by) or "")
+    end
+  elseif act == "vendor" then
+    text = "Sell " .. qty .. name .. " to a vendor"
+  elseif act == "visit" then
+    local who = type(call.where) == "table" and call.where.name or name
+    text = "Visit " .. (who ~= "" and who or "the vendor")
+  elseif act == "craft" then
+    text = "Craft " .. qty .. name
+  elseif act == "farm" then
+    text = "Farm " .. name
+  elseif act == "learn" then
+    text = "Get " .. name .. (price and (" for " .. price) or "")
+  elseif act == "mail" then
+    text = "Send " .. qty .. name .. (call.who and (" to " .. call.who) or "")
+  else
+    text = (L.ACT_WORDS[act] or "Do") .. " " .. qty .. name
+  end
+  if call.test then text = text .. " \194\183 try" end
+  return text
+end
+
+-- Where to buy: "Kelsey Yance · Undercity 47, 61 · limited" and the map
+-- point { map, x, y } (x, y in 0..100). A place he visited himself
+-- (merchants[npc].map/x/y) wins over the analyser's database.
+function L.Where(call, merchant, zoneName)
+  local w = type(call) == "table" and type(call.where) == "table" and call.where or nil
+  local map, x, y, name, zone, limited
+  if type(merchant) == "table" and merchant.map and merchant.x and merchant.y then
+    map, x, y = merchant.map, merchant.x * 100, merchant.y * 100
+    name, zone = merchant.name, zoneName and zoneName(merchant.map) or nil
+  end
+  if w then
+    name = name or w.name
+    zone = zone or w.zone
+    limited = w.limited
+    if not map and w.mapId and w.x and w.y then
+      map, x, y = w.mapId, w.x, w.y
+      if x <= 1 and y <= 1 then x, y = x * 100, y * 100 end
+    end
+  end
+  if not (name or zone or map) then return nil end
+  local text = name or ""
+  if zone then text = text .. (text ~= "" and " \194\183 " or "") .. zone end
+  if x and y then text = text .. string.format(" %.0f, %.0f", x, y) end
+  if limited then text = text .. " \194\183 limited" end
+  local point = map and x and y and { map = map, x = x, y = y } or nil
+  return text, point
+end
+
+-- The risk word as a colour dot: green / amber / red.
+L.RISK_COLORS = { low = { 0.45, 0.9, 0.5 }, mid = { 0.94, 0.75, 0.38 }, high = { 1, 0.45, 0.4 } }
+function L.RiskColor(risk)
+  return L.RISK_COLORS[risk]
+end
+
+-- Today's groups: now (AH and vendor calls), holding (holds), later
+-- (farming, detours = tier above 1 among the rest). Done calls stay with
+-- their group.
+function L.TodayGroups(calls)
+  local groups = { now = {}, holding = {}, later = {} }
+  for _, call in ipairs(calls or {}) do
+    if call.act == "hold" then
+      table.insert(groups.holding, call)
+    elseif call.key == "farm" or (call.tier or 1) > 1 then
+      table.insert(groups.later, call)
+    else
+      table.insert(groups.now, call)
+    end
+  end
+  return groups
+end
+
+-- Vendor calls grouped by seller: { npc, name, zone, map, x, y, n, gain,
+-- calls }, the player's own zone first, then by gain. merchants: the saved
+-- merchants by npc; playerZone: his map id (optional).
+function L.VisitGroups(calls, merchants, playerZone, zoneName)
+  local byNpc, order = {}, {}
+  for _, call in ipairs(calls or {}) do
+    local act = call.act or L.ADVICE_ACTS[call.key] or ""
+    if (act == "visit" or act == "learn" or act == "vendor") and call.done == nil and (call.npc or type(call.where) == "table") then
+      local npc = call.npc or (call.where and call.where.npc) or ("w:" .. tostring(call.where.name or ""))
+      local group = byNpc[npc]
+      if not group then
+        local merchant = merchants and merchants[npc] or nil
+        local text, point = L.Where(call, merchant, zoneName)
+        group = { npc = npc, name = (merchant and merchant.name) or (call.where and call.where.name) or tostring(npc),
+          zone = (merchant and zoneName and zoneName(merchant.map)) or (call.where and call.where.zone) or "",
+          map = point and point.map, x = point and point.x, y = point and point.y, where = text,
+          n = 0, gain = 0, calls = {} }
+        byNpc[npc] = group
+        table.insert(order, group)
+      end
+      group.n = group.n + 1
+      group.gain = group.gain + (type(call.gain) == "number" and call.gain or 0)
+      table.insert(group.calls, call)
+    end
+  end
+  table.sort(order, function(a, b)
+    local ha, hb = (playerZone ~= nil and a.map == playerZone), (playerZone ~= nil and b.map == playerZone)
+    if ha ~= hb then return ha end
+    if a.gain ~= b.gain then return a.gain > b.gain end
+    return (a.name or "") < (b.name or "")
+  end)
+  return order
 end
 
 -- One tracker line: "Buy 20 Mithril Bar · ≤ 9s"

@@ -15,6 +15,10 @@ TenMinuteGoblinDB = {
                tracker = bool (default true), trackerCombat = bool (hide in combat, default true),
                trackerCollapsed = bool, trackerPoint = { point, nil, relPoint, x, y } },
 
+  keep = { [itemID] = true },       -- never sell: marked Keep by the player (the analyser honours it);
+                                    -- the addon also never sells his tools, fishing poles, the
+                                    -- hearthstone, quest or bound items (L.NEVER_SELL / KeepReason)
+
   seen = {                          -- every call shown to the player, 14 days (the day list)
     [callId] = { t = first shown, name, act, key = advice list, qty, price, gain, id = itemID, who },
   },
@@ -29,6 +33,7 @@ TenMinuteGoblinDB = {
           [recipeKey] = {           -- recipeID as a string, or "n:<name>" on the classic API
             name, icon, out = itemID, n = made per craft,
             r = { { id = itemID, q = n }, ... }, t = captured,
+            skill = true | nil,      -- still teaching (orange / yellow) when captured
           },
         },
       },
@@ -110,14 +115,22 @@ TenMinuteGoblinData = {
   version = 1, updated = <unix>, source = "auctionator" | "api" | "tsm",
   rules = { cut, minGain, minLot, lotSize, minDays, minQty, maxSpread, maxAge, buyRatio,
             vendorRatio, flipMinGain, merchantMinGain, craftMinProfit, craftMargin,
-            holdBelow, postAbove, fastCoverage },          -- any subset; the rest falls back
+            holdBelow, postAbove, fastCoverage, buyBelow, minConf },  -- any subset; the rest falls back
   budget = copper,
   budgets = {...}, conf = {...}, weights = {...},          -- read through, not used yet
   items = { [itemID] = { usual, now, low, high, q, days, sold, sells = "fast"|"slow", trend,
                          post, floor, best, risk, held, note,
                          name,                       -- shown before the client has the item cached
                          level | anchor,             -- the analyser's usual: replaces Auctionator's on Deals
-                         speed = "dead" | ..., band = "crashing" | ..., poison = bool, tiny = bool } },
+                         speed = "dead" | ..., band = "crashing" | ..., poison = bool, tiny = bool,
+                         fc = { target, days, by = unix | "Fri", conf = 0..1 | percent, low, why } } },
+  -- fc: the forecast. Flip calls read "Buy 5 X under 19s · sell ~45s Fri" (tooltip: "+1g 30s if
+  -- it rises · conf 70%"); hold calls "Hold X · ~14s Thu"; item tooltip "Forecast ~14s by Thu
+  -- (70%)". A held lot shows On track / Sell now (live >= target) / Below floor · sell (live <
+  -- low) / Late (past by). Live scans make calls on the spot: a flip "live:buy:<id>" when the
+  -- live price <= target x rules.buyBelow (conf >= rules.minConf, the verdicts and budget hold),
+  -- a sell "live:sell:<id>" when a held item's live price reaches the target. Their outcomes
+  -- live in `calls` under those ids like any call.
   -- Deals: an item the analyser calls dead, crashing, poison, tiny or without a sells word is
   -- never a live deal; nothing over `budget` per unit; slow sellers only under Unproven or
   -- at <= 25% of the budget; the analyser's buy calls list first. Hidden rows are counted.
@@ -133,6 +146,15 @@ TenMinuteGoblinData = {
     -- header); the tracker lists its order first, then "More n".
   },
   vendors = { [npcID] = { gain, items = { itemID, ... }, why, tier } },
+  nobuy = { [itemID] = "reason" | { why } },               -- never a deal; the reason shows in the tooltip
+  -- Ledger: the product sells for `anchor` (realised sale), else min(live, level), else usual;
+  -- `perDay` (or sold / 7) is "Sells ~N/day". Rows show Make, Skill-up (a teaching recipe that
+  -- costs <= rules.skillCost after selling), or a reason instead of Wait: Small gain, Thin
+  -- margin, Slow seller, Unproven, Dead, Cost ?, Loss. Only Make and Skill-up show by default.
+  -- Every view shows rows with an action only; "Show all (N)" (session-only) reveals the rest.
+  -- Deals: an item without a verdict in `items` is Unproven (hidden by default); "Usual" for
+  -- buying is `anchor` (realised sale price), else `level`, never a listing price; Fast / Slow
+  -- is `speed` ("fast" | "slow" | "dead"), never a live proxy.
 }
 ```
 
@@ -140,7 +162,11 @@ A row of an advice list (a call):
 `{ call = id, act, id = itemID, recipe, name, qty, price, until, tier = 1|2|3, mins, gain,
 why, note, who = charKey, where = "AH" | vendor and zone, hold = "sell later", from = buy callId }`.
 `act`: buy, post, hold, craft, visit, farm, vendor, learn ("Get"), mail ("Send"). Missing
-`act` means the list's verb; missing `tier` means 1. `note` ("If you have") and `risk`
+`act` means the list's verb; missing `tier` means 1. Flip calls carry `sellAt` / `sellBy`, hold
+calls `sellAt` / `by`. Vendor, visit and learn calls carry `where = { npc, name, zone, mapId, x, y
+(0..100 or 0..1), faction, limited }` (and may carry `npc`); the row shows "Name · Zone 47, 61 ·
+limited" with a Pin button (C_Map.SetUserWaypoint, else TomTom, else the coordinates); a place he
+visited himself (`merchants[npc]`) wins over the database. `note` ("If you have") and `risk`
 ("mid" | "high", also read from the item) show in small text. Farm and hold rows never
 count in the brief's calls, minutes or gain. `test = true` marks a niche probe
 (shown with a "Try" tag; `act = "test"` is read as a post probe). `mins` overrides the

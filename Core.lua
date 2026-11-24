@@ -61,7 +61,7 @@ local function InitDB()
   db = TenMinuteGoblinDB
   db.version = 1
   db.mode = L.Mode(db.mode)
-  Ensure(db, "settings", "chars", "merchants", "visited", "calls", "money", "sales", "salesByName", "seen")
+  Ensure(db, "settings", "chars", "merchants", "visited", "calls", "money", "sales", "salesByName", "seen", "keep")
   db.mailSeen = nil -- sales are counted when their mail is consumed (0.3.0)
   L.PruneSeen(db.seen, Now(), 14)
   Ensure(db.money, "chars", "flips")
@@ -1081,9 +1081,13 @@ local function CaptureModern(book)
             table.insert(reagents, { id = slot.reagents[1].itemID, q = slot.quantityRequired or 1 })
           end
         end
+        -- still teaching: orange or yellow in the list (Enum.TradeskillRelativeDifficulty Optimal 0 / Medium 1)
+        local diff = info.relativeDifficulty
+        local teaching = diff ~= nil and (diff == (Enum and Enum.TradeskillRelativeDifficulty and Enum.TradeskillRelativeDifficulty.Optimal or 0)
+          or diff == (Enum and Enum.TradeskillRelativeDifficulty and Enum.TradeskillRelativeDifficulty.Medium or 1))
         book[tostring(recipeID)] = {
           name = info.name or schematic.name, out = schematic.outputItemID, icon = info.icon or schematic.icon,
-          n = schematic.quantityMin or 1, r = reagents, t = Now(),
+          n = schematic.quantityMin or 1, r = reagents, t = Now(), skill = teaching or nil,
         }
         any = true
       end
@@ -1107,7 +1111,7 @@ local function CaptureClassic(book)
           if id then table.insert(reagents, { id = id, q = count or 1 }) end
         end
         book["n:" .. name] = { name = name, out = out, n = Safe(GetTradeSkillNumMade, i) or 1, r = reagents, t = Now(),
-          icon = Safe(GetTradeSkillIcon, i) }
+          icon = Safe(GetTradeSkillIcon, i), skill = (kind == "optimal" or kind == "medium") or nil }
         any = true
       end
     end
@@ -1215,13 +1219,20 @@ function G.BagRows()
       local held = L.HeldFor(db.calls, itemID)
       local holdCall = holds[itemID]
       if held or holdCall then word = "Hold" end
+      local keep = G.KeepReason(itemID)
+      if keep then word = "Keep" end
+      -- a dead item is never a post at full price: the vendor, or nothing
+      local dataItem = P.DataItem(itemID)
+      if not keep and dataItem and dataItem.speed == "dead" and word ~= "Vendor" then
+        word = (sellPrice or 0) > 0 and "Vendor" or nil
+      end
       local craft = (not bound) and G.CraftWord(itemID, now or usual) or nil
       if word then
         local unit = word == "Vendor" and (sellPrice or 0) or (now or usual or 0)
         table.insert(rows, {
           id = itemID, key = key, name = name, icon = icon, count = count, now = now, usual = usual,
           word = word, sells = level, note = (holdCall and holdCall.why) or L.ItemNote(P.DataItem(itemID)), value = unit * count,
-          held = held ~= nil, craft = craft, suffix = P.KeySuffix(key), call = holdCall,
+          held = held ~= nil, craft = craft, suffix = P.KeySuffix(key), call = holdCall, keep = keep,
         })
       end
     end
@@ -1238,19 +1249,140 @@ end
 -- auctions) is not a call he can carry out: the analyser writes those with
 -- "If you have"; the addon knows the bags live, and the call appears the
 -- moment the item does.
+-- Why an item is never sold (his tools, poles, the hearthstone, quest and
+-- bound items, anything marked Keep), or nil.
+function G.KeepReason(itemID)
+  if type(itemID) ~= "number" then return nil end
+  local _, _, quality, _, _, bindType, classID, subClassID = G.Item(itemID)
+  if classID == nil and C_Item and C_Item.GetItemInfoInstant then
+    local _, _, _, _, _, cid, scid = Safe(C_Item.GetItemInfoInstant, itemID)
+    classID, subClassID = cid, scid
+  end
+  return L.KeepReason(itemID, { classID = classID, subClassID = subClassID, bindType = bindType, quality = quality }, db.keep)
+end
+
+function G.Keep(itemID, on)
+  if type(itemID) ~= "number" then return end
+  db.keep[itemID] = on ~= false and true or nil
+  G.Changed("calls")
+end
+
+function G.KeptList()
+  local list = {}
+  for itemID in pairs(db.keep) do table.insert(list, itemID) end
+  table.sort(list)
+  return list
+end
+
+-- The analyser's no-buy reason for an item, or nil.
+function G.NoBuy(itemID)
+  local raw = P.env.data()
+  local nobuy = type(raw) == "table" and raw.nobuy
+  if type(nobuy) ~= "table" then return nil end
+  local reason = nobuy[itemID] or nobuy[tostring(itemID)]
+  if reason == nil then return nil end
+  return type(reason) == "string" and reason or (type(reason) == "table" and (reason.why or reason.reason)) or "no buy"
+end
+
 local function CanDo(row, act)
   if (act == "post" or act == "hold" or act == "vendor") and type(row.id) == "number" then
+    if G.KeepReason(row.id) then return false end
     return G.Holdings(row.id) > 0
   end
   return true
+end
+
+-- Calls made on the spot from live prices and the analyser's forecasts: a
+-- flip when the live price sits under the target, a sell when a held or
+-- hold item reached it. Hidden like any call once passed or put off.
+function G.LiveCalls(existing)
+  local out = {}
+  local data = P.Data()
+  if not (data and type(data.items) == "table") then return out end
+  local raw = P.env.data()
+  local budget = type(raw) == "table" and tonumber(raw.budget) or nil
+  local rules = G.Rules()
+  local taken = {}
+  for _, call in ipairs(existing or {}) do if call.id then taken[call.id .. ":" .. (call.act or "")] = true end end
+  for id, item in pairs(data.items) do
+    local itemID = tonumber(id)
+    if itemID and type(item) == "table" and type(item.fc) == "table" then
+      local live, source = P.Now(itemID)
+      if live and source == "live" then
+        local name = G.ItemName(itemID)
+        local held = G.Holdings(itemID)
+        local sell = (held > 0) and L.LiveSell(itemID, item, live, held, { name = name }) or nil
+        local buy = (not sell) and L.LiveFlip(itemID, item, live, { budget = budget, name = name }, rules) or nil
+        for _, call in ipairs({ sell, buy }) do
+          if call and not taken[itemID .. ":" .. call.act] then
+            local o = db.calls[call.call]
+            local state = type(o) == "table" and o.state or nil
+            if state ~= "pass" and not (state == "later" and (o.t or 0) >= session.start) then
+              call.done = state == "done" and (o.done or o.t) or nil
+              table.insert(out, call)
+            end
+          end
+        end
+      end
+    end
+  end
+  table.sort(out, function(a, b) return (a.gain or 0) > (b.gain or 0) end)
+  return out
 end
 
 function G.Calls()
   local data = P.Data()
   local calls = L.Calls(data and data.advice, Now(), db.calls, session.start, G.Mode(), CanDo)
   local mine, others = L.SplitCalls(calls, myKey)
+  for _, call in ipairs(G.LiveCalls(mine)) do table.insert(mine, call) end
   L.Seen(db.seen, mine, Now())
   return mine, others
+end
+
+-- A held lot against its forecast and the live price.
+function G.HoldStatus(itemID)
+  local item = P.DataItem(itemID)
+  local fc = L.Forecast(item)
+  if not fc then return nil end
+  local live = P.Now(itemID)
+  local word, left = L.HoldStatus(fc, live, Now())
+  return word, left, fc, live
+end
+
+-- Where a call's seller stands: text and map point (his own visit first).
+function G.Where(call)
+  local merchant = call.npc and db.merchants[call.npc] or nil
+  return L.Where(call, merchant, G.ZoneName)
+end
+
+-- A map pin on a seller (never movement): the client's user waypoint, else
+-- TomTom's, else the coordinates in chat.
+function G.Waypoint(point, title)
+  if not (point and point.map and point.x and point.y) then return false end
+  local x, y = point.x / 100, point.y / 100
+  if C_Map and C_Map.SetUserWaypoint and UiMapPoint and UiMapPoint.CreateFromCoordinates then
+    local can = not (C_Map.CanSetUserWaypointOnMap and Safe(C_Map.CanSetUserWaypointOnMap, point.map) == false)
+    if can then
+      local ok = pcall(C_Map.SetUserWaypoint, UiMapPoint.CreateFromCoordinates(point.map, x, y))
+      if ok then
+        if C_SuperTrack and C_SuperTrack.SetSuperTrackedUserWaypoint then pcall(C_SuperTrack.SetSuperTrackedUserWaypoint, true) end
+        return true
+      end
+    end
+  end
+  local tomtom = rawget(_G, "TomTom")
+  if tomtom and type(tomtom.AddWaypoint) == "function" then
+    local ok = pcall(tomtom.AddWaypoint, tomtom, point.map, x, y, { title = title or "Goblin" })
+    if ok then return true end
+  end
+  Print((title or "Vendor") .. string.format(" \194\183 %.0f, %.0f", point.x, point.y))
+  return false
+end
+
+-- Vendor calls grouped by seller, his own zone first.
+function G.VisitGroups()
+  local mine = G.Calls()
+  return L.VisitGroups(mine, db.merchants, me.zone, G.ZoneName)
 end
 
 -- Open hold calls by item: the analyser's word beats the live sell word.
@@ -1554,7 +1686,7 @@ end
 -- Tooltip: usual, today, the word (the one tooltip helper)
 ---------------------------------------------------------------------------
 
-local COLORS = { Post = "|cff73e673", Hold = "|cfff0c060", Vendor = "|cffc7c7cf", Cook = "|cff9ad7ff", Smelt = "|cff9ad7ff", Craft = "|cff9ad7ff" }
+local COLORS = { Post = "|cff73e673", Hold = "|cfff0c060", Vendor = "|cffc7c7cf", Cook = "|cff9ad7ff", Smelt = "|cff9ad7ff", Craft = "|cff9ad7ff", Keep = "|cffc7c7cf" }
 
 local function TooltipLine(tooltip, link)
   if not (db and db.settings.tooltip) then return end
@@ -1569,6 +1701,8 @@ local function TooltipLine(tooltip, link)
   local bound = bindType == 1 or bindType == 4
   local word = L.SellWord(now, usual, sellPrice, level, bound, G.Rules())
   local heldCall = L.HeldFor(db.calls, itemID)
+  local keep = G.KeepReason(itemID)
+  if keep then word = "Keep" end
   if not usual and not word then return end
   local parts = {}
   if usual then table.insert(parts, "Usual " .. L.MoneyColor(usual)) end
@@ -1582,8 +1716,17 @@ local function TooltipLine(tooltip, link)
   end
   if level then table.insert(parts, "Sells " .. L.SellsWord(level)) end
   tooltip:AddLine("|cffffd200Goblin|r  " .. table.concat(parts, "  \194\183  "))
-  local note = L.ItemNote(P.DataItem(itemID))
+  local item = P.DataItem(itemID)
+  local note = L.ItemNote(item)
   if note then tooltip:AddLine("|cff808080" .. note .. "|r") end
+  local fc = L.Forecast(item)
+  if fc then
+    local by = L.DayName(fc.by)
+    tooltip:AddLine("|cff9ad7ffForecast ~" .. L.Money(fc.target) .. (by and (" by " .. by) or "")
+      .. (fc.conf and (" (" .. math.floor(fc.conf * 100 + 0.5) .. "%)") or "") .. "|r")
+  end
+  local nobuy = G.NoBuy(itemID)
+  if nobuy then tooltip:AddLine("|cffff7a5cNo buy \194\183 " .. nobuy .. "|r") end
 end
 
 local function HookTooltips()
@@ -1813,6 +1956,19 @@ SlashCmdList.TENMINUTEGOBLIN = function(text)
     db.settings.tracker = not db.settings.tracker
     Print("tracker " .. (db.settings.tracker and "on" or "off"))
     G.Changed("calls")
+  elseif text:match("^keep") or text:match("^unkeep") then
+    -- /goblin keep [item link]: that item, else the one under the mouse
+    local id = ItemIDFromLink(text) or tonumber(text:match("(%d+)$"))
+    if not id and GameTooltip and GameTooltip.GetItem then
+      local _, link = Safe(GameTooltip.GetItem, GameTooltip)
+      id = ItemIDFromLink(link)
+    end
+    if id then
+      G.Keep(id, not text:match("^unkeep"))
+      Print((text:match("^unkeep") and "Sells again: " or "Kept: ") .. (G.ItemName(id) or id))
+    else
+      Print("Keep: link an item")
+    end
   elseif text == "briefing" or text == "tooltip" then
     db.settings[text] = not db.settings[text]
     Print(text .. " " .. (db.settings[text] and "on" or "off"))

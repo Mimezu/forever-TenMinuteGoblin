@@ -383,6 +383,7 @@ function P.Price(itemID)
   if not key then return nil end
   local level = P.Sells(key)
   local now, source, at = P.Now(key)
+  local item = P.DataItem(P.KeyItem(key) or key)
   return {
     ah = P.Usual(key),
     now = now,
@@ -390,6 +391,9 @@ function P.Price(itemID)
     liveAt = source == "live" and at or nil,
     at = at,
     level = P.Level(key),
+    anchor = item and tonumber(item.anchor) or nil,
+    speed = item and item.speed or nil,
+    perDay = item and (tonumber(item.perDay) or (tonumber(item.sold) and item.sold / 7)) or nil,
     vendor = P.VendorCost(P.KeyItem(key)),
     sells = level,
     sellPrice = P.env.sellPrice(P.KeyItem(key)),
