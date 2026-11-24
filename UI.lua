@@ -262,13 +262,7 @@ local function NewPage(def)
   page.action:SetPoint("TOP", page.empty, "BOTTOM", 0, -10)
   page.action:Hide()
   page.back = S.NewButton(page, "Back", 10, -(H - 30), 90, function() UI.Back(page) end, 12, 26)
-  page.more = S.NewButton(page, "More", nil, nil, 90, function() UI.Scroll(page, ROWS) end, 12, 26)
-  page.more:SetPoint("BOTTOMRIGHT", -10, 4)
-  page.prev = S.NewButton(page, "Up", nil, nil, 90, function() UI.Scroll(page, -ROWS) end, 12, 26)
-  page.prev:SetPoint("RIGHT", page.more, "LEFT", -6, 0)
-  page.count = S.Text(page, "", nil, nil, 60, 11, S.DIM)
-  page.count:SetPoint("RIGHT", page.prev, "LEFT", -8, 0)
-  page.count:SetJustifyH("RIGHT")
+  -- (no paging: the wheel, the slider and the pad's focus move the list)
   -- the bottom line: ages and the day's gain, where a mode control leaves no room at the top
   page.status = S.Text(page, "", nil, nil, 320, 10, S.DIM)
   page.status:SetPoint("BOTTOMLEFT", 14, 12)
@@ -337,8 +331,6 @@ function UI.Draw(page, animate)
   end
   page.back:SetShown(#page.stack > 0)
   local scrolls = total > ROWS
-  page.more:SetShown(scrolls and page.offset < maxOffset)
-  page.prev:SetShown(scrolls and page.offset > 0)
   page.track:SetShown(scrolls)
   page.thumb:SetShown(scrolls)
   if scrolls then
@@ -348,7 +340,6 @@ function UI.Draw(page, animate)
     page.thumb:ClearAllPoints()
     page.thumb:SetPoint("TOP", page.track, "TOP", 0, -((trackH - thumbH) * (page.offset / maxOffset)))
   end
-  page.count:SetText(scrolls and ((page.offset + 1) .. "-" .. math.min(total, page.offset + ROWS) .. " / " .. total) or "")
   -- the dim footer: what the rules hid, for when he is curious
   local hidden = page.hidden or 0
   if #page.stack == 0 and (hidden > 0 or page.showAll) then
@@ -402,9 +393,15 @@ local function CallModel(call)
   if flipNote then table.insert(tipParts, flipNote) end
   if call.note and call.note ~= sub then table.insert(tipParts, call.note) end
   if call.why and call.why ~= sub then table.insert(tipParts, call.why) end
+  -- a live-repriced row says so, small and dim
+  if call.live then
+    local live = G.LiveText(call.liveAt) or "live"
+    sub = (sub and (sub .. "  ") or "") .. "|cff808080" .. live:lower() .. "|r"
+    if call.analyserPrice then table.insert(tipParts, "Analyser " .. L.Money(call.analyserPrice)) end
+  end
   local sellable = call.id and (call.act == "post" or call.act == "vendor" or call.act == "hold")
   return {
-    icon = call.id and ItemIcon(call.id) or (call.key == "farm" and ICONS .. "INV_Pick_02") or (call.act == "visit" and ICONS .. "INV_Misc_Coin_17") or ICONS .. "INV_Misc_Note_01",
+    icon = (call.key == "farm" and (not call.id or call.id == 0) and L.FarmIcon(call)) or (call.id and call.id ~= 0 and ItemIcon(call.id)) or (call.key == "farm" and L.FarmIcon(call)) or (call.act == "visit" and ICONS .. "INV_Misc_Coin_17") or ICONS .. "INV_Misc_Note_01",
     name = name, sub = sub, risk = call.risk or (item and item.risk),
     b = call.gain and L.RoundGain(call.gain) or nil, bLabel = call.key == "farm" and "Per hour" or (fc and call.act == "buy") and "If it rises" or "Gain", bColor = S.GREEN,
     call = call, done = call.done ~= nil, keepable = sellable and call.id or nil,
@@ -568,7 +565,7 @@ function UI.TodayView(page)
     table.insert(rows, { name = note, section = true, icon = ICONS .. "INV_Misc_Note_02" })
   end
   local lists = BagLists(page.showAll)
-  page.hidden = lists.hidden
+  page.hidden = lists.hidden + (G.hiddenCrafts or 0)
   local bagRows = {}
   for _, m in ipairs(lists.Post) do table.insert(bagRows, m) end
   for _, m in ipairs(lists.Vendor) do table.insert(bagRows, m) end
@@ -1180,6 +1177,99 @@ end
 
 G.OnChange(function() UI.Tracker() end)
 G.Tracker = UI.Tracker
+
+---------------------------------------------------------------------------
+-- The minimap button: a coin on the minimap's rim. Click opens the window,
+-- right-click toggles the tracker; drag it round the edge (the angle is
+-- saved); /goblin minimap hides it. The pad's navigation ignores it.
+---------------------------------------------------------------------------
+
+local minimapButton
+local function PlaceMinimapButton(angle)
+  if not (minimapButton and Minimap) then return end
+  local rad = math.rad(angle or 200)
+  local w, h = Minimap:GetWidth() / 2 + 5, Minimap:GetHeight() / 2 + 5
+  minimapButton:ClearAllPoints()
+  minimapButton:SetPoint("CENTER", Minimap, "CENTER", math.cos(rad) * w, math.sin(rad) * h)
+end
+
+local function BuildMinimapButton()
+  if minimapButton or not Minimap then return end
+  local b = CreateFrame("Button", "TenMinuteGoblinMinimapButton", Minimap)
+  b:SetSize(31, 31)
+  b:SetFrameStrata("MEDIUM")
+  b:SetFrameLevel(8)
+  b:RegisterForClicks("LeftButtonUp", "RightButtonUp")
+  b:RegisterForDrag("LeftButton")
+  b:SetHighlightTexture("Interface\\Minimap\\UI-Minimap-ZoomButton-Highlight")
+  local background = b:CreateTexture(nil, "BACKGROUND")
+  background:SetTexture("Interface\\Minimap\\UI-Minimap-Background")
+  background:SetSize(24, 24)
+  background:SetPoint("CENTER", 0, 1)
+  local icon = b:CreateTexture(nil, "ARTWORK")
+  icon:SetTexture(ICONS .. "INV_Misc_Coin_01")
+  icon:SetSize(18, 18)
+  icon:SetPoint("CENTER", 0, 1)
+  icon:SetTexCoord(0.08, 0.92, 0.08, 0.92)
+  local mask = b.CreateMaskTexture and icon.AddMaskTexture and b:CreateMaskTexture()
+  if mask then
+    mask:SetTexture("Interface\\CharacterFrame\\TempPortraitAlphaMask")
+    mask:SetAllPoints(icon)
+    icon:AddMaskTexture(mask)
+  end
+  local border = b:CreateTexture(nil, "OVERLAY")
+  border:SetTexture("Interface\\Minimap\\MiniMap-TrackingBorder")
+  border:SetSize(53, 53)
+  border:SetPoint("TOPLEFT")
+  b:SetScript("OnClick", function(_, button)
+    if button == "RightButton" then
+      G.ToggleTracker()
+    else
+      UI.Toggle()
+    end
+  end)
+  b:SetScript("OnDragStart", function(self)
+    self.dragging = true
+    self:SetScript("OnUpdate", function(self)
+      local mx, my = Minimap:GetCenter()
+      local cx, cy = GetCursorPosition()
+      local scale = Minimap:GetEffectiveScale()
+      if not (mx and my) then return end
+      local angle = math.deg(math.atan2(cy / scale - my, cx / scale - mx))
+      G.db.settings.minimapAngle = angle
+      PlaceMinimapButton(angle)
+    end)
+  end)
+  b:SetScript("OnDragStop", function(self)
+    self.dragging = false
+    self:SetScript("OnUpdate", nil)
+  end)
+  b:SetScript("OnEnter", function(self)
+    if not GameTooltip then return end
+    GameTooltip:SetOwner(self, "ANCHOR_LEFT")
+    GameTooltip:SetText("Ten Minute Goblin", 1, 0.82, 0)
+    local brief = G.Brief()
+    if brief then GameTooltip:AddLine(brief, 0.94, 0.86, 0.69) end
+    GameTooltip:AddLine("Click \194\183 Open", 0.78, 0.78, 0.78)
+    GameTooltip:AddLine("Right-click \194\183 Tracker", 0.78, 0.78, 0.78)
+    GameTooltip:Show()
+  end)
+  b:SetScript("OnLeave", function() if GameTooltip then GameTooltip:Hide() end end)
+  TrackerIgnoreNav(b)
+  minimapButton = b
+  PlaceMinimapButton(G.db.settings.minimapAngle)
+end
+
+function UI.MinimapButton()
+  if not G.db then return end
+  if G.db.settings.minimap == false then
+    if minimapButton then minimapButton:Hide() end
+    return
+  end
+  BuildMinimapButton()
+  if minimapButton then minimapButton:Show() end
+end
+G.MinimapButton = UI.MinimapButton
 
 function UI.Open(key)
   if not G.db then return end

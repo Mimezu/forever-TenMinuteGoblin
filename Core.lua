@@ -1335,6 +1335,22 @@ function G.Calls()
   local calls = L.Calls(data and data.advice, Now(), db.calls, session.start, G.Mode(), CanDo)
   local mine, others = L.SplitCalls(calls, myKey)
   for _, call in ipairs(G.LiveCalls(mine)) do table.insert(mine, call) end
+  -- one brain for crafts: the Ledger's live verdict (Make / Skill-up) wins
+  local hiddenCrafts
+  mine, hiddenCrafts = L.CraftCheck(mine, G.LedgerRows())
+  -- the live house re-derives the rest: post prices, buy validity, vendor flips
+  local hiddenLive
+  mine, hiddenLive = L.RepriceAll(mine, P.Now, function(call)
+    local item = P.DataItem(call.id)
+    local fc = L.Forecast(item)
+    local floor = (item and tonumber(item.floor)) or (fc and fc.low) or nil
+    if not floor then
+      local level = P.Level(call.id)
+      if level then floor = math.floor(level * (G.Rules().holdBelow or 0.75)) end
+    end
+    return { floor = floor, held = G.Holdings(call.id), sellPrice = G.SellPrice(call.id), rules = G.Rules() }
+  end)
+  G.hiddenCrafts = (hiddenCrafts or 0) + (hiddenLive or 0)
   L.Seen(db.seen, mine, Now())
   return mine, others
 end
@@ -1794,6 +1810,9 @@ function handlers.PLAYER_LOGIN()
   if G.UI and G.UI.Tracker then
     C_Timer.After(5, G.UI.Tracker)
   end
+  if G.UI and G.UI.MinimapButton then
+    C_Timer.After(1, G.UI.MinimapButton)
+  end
 end
 
 function handlers.PLAYER_LOGOUT()
@@ -1933,6 +1952,16 @@ end
 function G.Open(page) if G.UI then G.UI.Open(page) end end
 function G.Toggle(page) if G.UI then G.UI.Toggle(page) end end
 
+-- The one tracker switch (slash, key binding, minimap right-click): a
+-- tracker turned on shows unfolded.
+function G.ToggleTracker()
+  if not db then return end
+  db.settings.tracker = not db.settings.tracker
+  if db.settings.tracker then db.settings.trackerCollapsed = nil end
+  Print("tracker " .. (db.settings.tracker and "on" or "off"))
+  if G.UI and G.UI.Tracker then G.UI.Tracker() end
+end
+
 -- Key bindings (Bindings.xml): the pad's bumpers can carry these.
 BINDING_HEADER_TENMINUTEGOBLIN = "Ten Minute Goblin"
 BINDING_NAME_TENMINUTEGOBLIN_TOGGLE = "Goblin window"
@@ -1953,9 +1982,11 @@ SlashCmdList.TENMINUTEGOBLIN = function(text)
   elseif text == "scan" then
     G.StartScan()
   elseif text == "tracker" then
-    db.settings.tracker = not db.settings.tracker
-    Print("tracker " .. (db.settings.tracker and "on" or "off"))
-    G.Changed("calls")
+    G.ToggleTracker()
+  elseif text == "minimap" then
+    db.settings.minimap = db.settings.minimap == false
+    Print("minimap button " .. (db.settings.minimap == false and "off" or "on"))
+    if G.UI and G.UI.MinimapButton then G.UI.MinimapButton() end
   elseif text:match("^keep") or text:match("^unkeep") then
     -- /goblin keep [item link]: that item, else the one under the mouse
     local id = ItemIDFromLink(text) or tonumber(text:match("(%d+)$"))

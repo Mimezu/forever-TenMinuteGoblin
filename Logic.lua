@@ -929,6 +929,7 @@ function L.Calls(advice, now, outcomes, sessionStart, mode, keep)
             name = row.name,
             from = row.from,
             sellAt = tonumber(row.sellAt),
+            floor = tonumber(row.floor),
             sellBy = row.sellBy,
             by = row.by,
             npc = row.npc or (type(row.where) == "table" and row.where.npc) or nil,
@@ -1069,7 +1070,10 @@ function L.Sentence(call, name, fc)
   elseif act == "craft" then
     text = "Craft " .. qty .. name
   elseif act == "farm" then
-    text = "Farm " .. name
+    -- a route has no item: its words are the why, its gain per hour
+    local route = (call.id == nil or call.id == 0 or name == "" or name:match("^#")) and call.why or name
+    text = "Farm " .. (route or name)
+    if type(call.gain) == "number" and call.gain > 0 then text = text .. " \194\183 ~" .. L.RoundMoney(call.gain) .. "/h" end
   elseif act == "learn" then
     text = "Get " .. name .. (price and (" for " .. price) or "")
   elseif act == "mail" then
@@ -1081,10 +1085,130 @@ function L.Sentence(call, name, fc)
   return text
 end
 
+-- The icon of a farm route by its words: a pole for fishing, a pick otherwise.
+function L.FarmIcon(call)
+  local words = ((call and call.why) or ""):lower() .. " " .. ((call and call.name) or ""):lower()
+  if words:find("fish", 1, true) or words:find("pool", 1, true) or words:find("coast", 1, true) then
+    return "Interface\\Icons\\INV_Fishingpole_02"
+  end
+  return "Interface\\Icons\\INV_Pick_02"
+end
+
+-- The analyser's craft calls pass the Ledger's live check: the recipe row
+-- for the product (ledgerRows from the live recipe profit) must say Make or
+-- Skill-up; the call's gain becomes the live profit over its quantity.
+-- Returns kept, hidden count. Calls that are not crafts pass untouched.
+function L.CraftCheck(calls, ledgerRows)
+  local byOut, byKey = {}, {}
+  for _, r in ipairs(ledgerRows or {}) do
+    if r.out then byOut[r.out] = byOut[r.out] or r end
+    if r.key then byKey[r.key] = r end
+  end
+  local kept, hidden = {}, 0
+  for _, call in ipairs(calls or {}) do
+    if call.act == "craft" and call.done == nil then
+      local row = (call.recipe and byKey[tostring(call.recipe)]) or (call.id and byOut[call.id])
+      if row and (row.signal == "Make" or row.signal == "Skill-up") then
+        call.gain = (row.profit or 0) * ((type(call.qty) == "number" and call.qty > 0) and call.qty or 1)
+        call.verdict = row.signal
+        table.insert(kept, call)
+      else
+        hidden = hidden + 1
+      end
+    else
+      table.insert(kept, call)
+    end
+  end
+  return kept, hidden
+end
+
+-- A post price just under a live lowest: 1c under.
+function L.UnderPrice(live)
+  if type(live) ~= "number" or live <= 1 then return nil end
+  return live - 1
+end
+
+-- The live auction house re-derives a call when its minimum is newer than
+-- the analyser's data (live = { now, source = "live" }):
+--   post: price just under the live lowest, never under the floor; the live
+--     lowest above the analyser's price lifts it; under the floor the row
+--     becomes a hold ("low today") when he holds the item, else it hides
+--   buy / flip: valid only while live <= the max price; qty capped by the
+--     units available under it when known
+--   vendor: hidden when the house now pays more than the vendor
+-- opts = { floor, held, sellPrice, available, rules }. Returns the call (its
+-- price, gain, live, liveAt set) or nil, reason.
+function L.Reprice(call, live, opts)
+  if type(call) ~= "table" or call.done ~= nil then return call end
+  if type(live) ~= "table" or live.source ~= "live" or type(live.now) ~= "number" or live.now <= 0 then return call end
+  opts = opts or {}
+  local rules = opts.rules or L.Rules
+  local act = call.act or L.ADVICE_ACTS[call.key] or "buy"
+  local qty = (type(call.qty) == "number" and call.qty > 0) and call.qty or 1
+  if act == "post" then
+    local under = L.UnderPrice(live.now)
+    local floor = tonumber(call.floor) or tonumber(opts.floor)
+    if floor and live.now < floor then
+      if (opts.held or 0) > 0 then
+        call.act, call.why, call.price = "hold", "Low today", nil
+        call.gain = nil
+        call.live, call.liveAt = true, live.at
+        return call
+      end
+      return nil, "low today"
+    end
+    local price = under or call.price
+    if floor and price < floor then price = floor end
+    if call.price and price < call.price and not (floor and live.now <= call.price) then
+      -- the analyser asked more and the market still bears it: keep the higher
+      if live.now > call.price then price = math.max(price, call.price) end
+    end
+    if price ~= call.price then
+      call.analyserPrice = call.analyserPrice or call.price
+      call.price = price
+    end
+    call.gain = math.floor(price * qty * L.AH_CUT - L.PostDeposit(opts.sellPrice, qty, 24))
+    call.live, call.liveAt = true, live.at
+    return call
+  elseif act == "buy" then
+    local max = tonumber(call.price)
+    if max and live.now > max then return nil, "price moved" end
+    if type(opts.available) == "number" and opts.available > 0 and opts.available < qty then call.qty = opts.available end
+    call.live, call.liveAt = true, live.at
+    return call
+  elseif act == "vendor" then
+    local vendor = tonumber(opts.sellPrice) or 0
+    if vendor > 0 and live.now * L.AH_CUT > vendor then return nil, "the house pays more" end
+    call.live, call.liveAt = true, live.at
+    return call
+  end
+  return call
+end
+
+-- Every call through the live house. liveFn(id) -> now, source, at;
+-- optsFn(call) -> opts for L.Reprice. Returns kept, hidden count.
+function L.RepriceAll(calls, liveFn, optsFn)
+  local kept, hidden = {}, 0
+  for _, call in ipairs(calls or {}) do
+    local out = call
+    if call.id and call.done == nil then
+      local now, source, at = liveFn(call.id)
+      local reason
+      out, reason = L.Reprice(call, { now = now, source = source, at = at }, optsFn and optsFn(call) or nil)
+      if out == nil then hidden = hidden + 1 end
+    end
+    if out then table.insert(kept, out) end
+  end
+  return kept, hidden
+end
+
 -- Where to buy: "Kelsey Yance · Undercity 47, 61 · limited" and the map
 -- point { map, x, y } (x, y in 0..100). A place he visited himself
 -- (merchants[npc].map/x/y) wins over the analyser's database.
 function L.Where(call, merchant, zoneName)
+  if type(call) == "table" and type(call.where) == "string" and call.where ~= "" and call.where ~= "AH" then
+    return call.where, nil
+  end
   local w = type(call) == "table" and type(call.where) == "table" and call.where or nil
   local map, x, y, name, zone, limited
   if type(merchant) == "table" and merchant.map and merchant.x and merchant.y then

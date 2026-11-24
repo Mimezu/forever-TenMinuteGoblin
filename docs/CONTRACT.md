@@ -13,7 +13,8 @@ TenMinuteGoblinDB = {
   mode = 1 | 2 | 3,                 -- Adventure / Detours / Goblin (account-wide)
   settings = { showUnproven = bool, briefing = bool, tooltip = bool, debug = bool,
                tracker = bool (default true), trackerCombat = bool (hide in combat, default true),
-               trackerCollapsed = bool, trackerPoint = { point, nil, relPoint, x, y } },
+               trackerCollapsed = bool, trackerPoint = { point, nil, relPoint, x, y },
+               minimap = bool (false hides the minimap button), minimapAngle = degrees },
 
   keep = { [itemID] = true },       -- never sell: marked Keep by the player (the analyser honours it);
                                     -- the addon also never sells his tools, fishing poles, the
@@ -162,7 +163,14 @@ A row of an advice list (a call):
 `{ call = id, act, id = itemID, recipe, name, qty, price, until, tier = 1|2|3, mins, gain,
 why, note, who = charKey, where = "AH" | vendor and zone, hold = "sell later", from = buy callId }`.
 `act`: buy, post, hold, craft, visit, farm, vendor, learn ("Get"), mail ("Send"). Missing
-`act` means the list's verb; missing `tier` means 1. Flip calls carry `sellAt` / `sellBy`, hold
+`act` means the list's verb; missing `tier` means 1. Post calls may carry `floor` (never post
+under it). The live house re-derives every call whose item has a newer live minimum: a post is
+priced 1c under the live lowest (never under `floor`, else `items[id].floor`, else `fc.low`, else
+level x holdBelow; a live lowest above the analyser's price lifts it), its gain recomputed; a
+post under the floor becomes "Hold X · Low today" when he holds it, else hides; a buy hides when
+live > its max (qty capped by the units under it when known); a vendor call hides when the house
+now pays more; craft calls show only when the Ledger's live verdict is Make or Skill-up (gain =
+live profit x qty). Re-priced rows carry a small "live" / age marker. Flip calls carry `sellAt` / `sellBy`, hold
 calls `sellAt` / `by`. Vendor, visit and learn calls carry `where = { npc, name, zone, mapId, x, y
 (0..100 or 0..1), faction, limited }` (and may carry `npc`); the row shows "Name · Zone 47, 61 ·
 limited" with a Pin button (C_Map.SetUserWaypoint, else TomTom, else the coordinates); a place he

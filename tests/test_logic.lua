@@ -128,6 +128,49 @@ eq(#ranked, 2, "unproven shown"); eq(ranked[1], deal, "best first")
 eq(L.Deal(nil, 100), nil, "deal without stats")
 eq(L.Deal(s, nil), nil, "deal without now")
 
+-- 0.4.1: craft calls pass the Ledger's live check; farm routes read from their why
+local ledgerLive = { { out = 7966, key = "r1", signal = "Make", profit = 500 }, { out = 7922, key = "r2", signal = "Wait", reason = "Small gain", profit = 40 }, { out = 2844, key = "r3", signal = "Skill-up", profit = -100 } }
+local craftCalls = { { act = "craft", id = 7966, qty = 3, gain = 5300, call = "c1" }, { act = "craft", id = 7922, qty = 1, gain = 5300, call = "c2" },
+  { act = "craft", recipe = "r3", qty = 2, call = "c3" }, { act = "craft", id = 1, call = "c4" }, { act = "buy", id = 5, gain = 9, call = "b" } }
+local craftKept, craftHidden = L.CraftCheck(craftCalls, ledgerLive)
+eq(#craftKept, 3, "Make, Skill-up and the buy stay"); eq(craftHidden, 2, "the small gain and the unknown recipe are hidden")
+eq(craftKept[1].gain, 1500, "the live profit over the quantity replaces the analyser's"); eq(craftKept[1].verdict, "Make", "verdict carried")
+eq(craftKept[2].call, "c3", "a recipe key matches too"); eq(craftKept[2].gain, -200, "skill-up cost shown as it is")
+eq(craftKept[3].gain, 9, "other calls untouched")
+eq(L.Sentence({ key = "farm", act = "farm", id = 0, why = "STV coast chests", gain = 100000 }), "Farm STV coast chests \194\183 ~10g/h", "a route reads from its why")
+eq(L.Sentence({ key = "farm", act = "farm", id = 2772, gain = 30000 }, "Iron Ore"), "Farm Iron Ore \194\183 ~3g/h", "a farmed item keeps its name")
+eq(L.FarmIcon({ why = "STV coast chests" }), "Interface\\Icons\\INV_Fishingpole_02", "coast: a pole"); eq(L.FarmIcon({ why = "Badlands mithril" }), "Interface\\Icons\\INV_Pick_02", "ore: a pick")
+eq(L.Where({ where = "Orgrimmar auction house" }), "Orgrimmar auction house", "a plain where shows as it is"); eq(L.Where({ where = "AH" }), nil, "AH is not a place")
+
+-- 0.4.1: the live house re-derives every call
+local function post(price, floor) return { act = "post", key = "sell", id = 3860, qty = 20, price = price, floor = floor, gain = 1 } end
+local rp = L.Reprice(post(1400, 1100), { now = 1450, source = "live", at = 5 }, { held = 20, sellPrice = 350 })
+eq(rp.price, 1449, "just under the live lowest, above the analyser's price"); eq(rp.analyserPrice, 1400, "the analyser's price kept aside")
+eq(rp.live, true, "marked live"); eq(rp.liveAt, 5, "stamped"); eq(rp.gain, math.floor(1449 * 20 * 0.95 - L.PostDeposit(350, 20, 24)), "gain live after cut and deposit")
+rp = L.Reprice(post(1400, 1100), { now = 1300, source = "live" }, { held = 20 })
+eq(rp.price, 1299, "the market fell: just under the live lowest")
+rp = L.Reprice(post(1400, 1100), { now = 1050, source = "live" }, { held = 20 })
+eq(rp.act, "hold", "under the floor and he holds it: a hold"); eq(rp.why, "Low today", "low today")
+local gone, why = L.Reprice(post(1400, 1100), { now = 1050, source = "live" }, { held = 0 })
+eq(gone, nil, "under the floor and not held: hidden"); eq(why, "low today", "reason")
+rp = L.Reprice(post(1400, 1100), { now = 1101, source = "live" }, { held = 20 })
+eq(rp.price, 1100, "never under the floor")
+eq(L.Reprice(post(1400), { now = 1300, source = "data" }).price, 1400, "data is not live: untouched")
+eq(L.Reprice(post(1400), { now = 1300, source = "live" }, { held = 1 }).price, 1299, "no floor: just under")
+local buy = { act = "buy", key = "buy", id = 7966, qty = 20, price = 900 }
+eq(L.Reprice(buy, { now = 850, source = "live" }, { available = 12 }).qty, 12, "capped by the units under the max")
+local moved, reason = L.Reprice({ act = "buy", key = "buy", id = 7966, qty = 20, price = 900 }, { now = 950, source = "live" })
+eq(moved, nil, "live above the max: hidden"); eq(reason, "price moved", "price moved")
+local vend = { act = "vendor", key = "vendor", id = 2589, qty = 50, gain = 1 }
+eq(L.Reprice(vend, { now = 20, source = "live" }, { sellPrice = 25 }) ~= nil, true, "vendor pays more: still a vendor sale")
+local flop, flopWhy = L.Reprice({ act = "vendor", key = "vendor", id = 2589, qty = 50 }, { now = 40, source = "live" }, { sellPrice = 25 })
+eq(flop, nil, "the house pays more: the vendor call hides"); eq(flopWhy, "the house pays more", "reason")
+local keptLive, hiddenLive = L.RepriceAll({ post(1400, 1100), { act = "buy", key = "buy", id = 7966, qty = 1, price = 900 }, { act = "craft", id = 1 } },
+  function(id) if id == 3860 then return 1450, "live", 9 end if id == 7966 then return 950, "live", 9 end end,
+  function(call) return { held = 20 } end)
+eq(#keptLive, 2, "the moved buy is hidden"); eq(hiddenLive, 1, "one hidden"); eq(keptLive[1].price, 1449, "the post re-priced")
+eq(L.Calls({ sell = { { id = 1, call = "f", floor = 1100 } } }, now)[1].floor, 1100, "floor read from the row")
+
 -- 0.4.0: the Ledger says why, prices the product at the realised sale, knows a skill-up
 local ledgerPrices = {
   [2840] = { ah = 100, now = 100, sells = "fast" },                                 -- Copper Bar
@@ -169,6 +212,49 @@ eq(L.KeepReason(6948), "hearth", "hearthstone"); eq(L.KeepReason(6256, { classID
 eq(L.KeepReason(1, { classID = 12 }), "quest", "quest item"); eq(L.KeepReason(1, { classID = 7, bindType = 1 }), "bound", "soulbound")
 eq(L.KeepReason(1, { classID = 7, bindType = 0 }), nil, "a plain trade good sells"); eq(L.KeepReason(1, nil, { [1] = true }), "kept", "marked Keep")
 eq(L.KeepReason(nil, nil, {}), nil, "nothing")
+
+-- 0.4.1: craft calls pass the Ledger's live check; farm routes read from their why
+local ledgerLive = { { out = 7966, key = "r1", signal = "Make", profit = 500 }, { out = 7922, key = "r2", signal = "Wait", reason = "Small gain", profit = 40 }, { out = 2844, key = "r3", signal = "Skill-up", profit = -100 } }
+local craftCalls = { { act = "craft", id = 7966, qty = 3, gain = 5300, call = "c1" }, { act = "craft", id = 7922, qty = 1, gain = 5300, call = "c2" },
+  { act = "craft", recipe = "r3", qty = 2, call = "c3" }, { act = "craft", id = 1, call = "c4" }, { act = "buy", id = 5, gain = 9, call = "b" } }
+local craftKept, craftHidden = L.CraftCheck(craftCalls, ledgerLive)
+eq(#craftKept, 3, "Make, Skill-up and the buy stay"); eq(craftHidden, 2, "the small gain and the unknown recipe are hidden")
+eq(craftKept[1].gain, 1500, "the live profit over the quantity replaces the analyser's"); eq(craftKept[1].verdict, "Make", "verdict carried")
+eq(craftKept[2].call, "c3", "a recipe key matches too"); eq(craftKept[2].gain, -200, "skill-up cost shown as it is")
+eq(craftKept[3].gain, 9, "other calls untouched")
+eq(L.Sentence({ key = "farm", act = "farm", id = 0, why = "STV coast chests", gain = 100000 }), "Farm STV coast chests \194\183 ~10g/h", "a route reads from its why")
+eq(L.Sentence({ key = "farm", act = "farm", id = 2772, gain = 30000 }, "Iron Ore"), "Farm Iron Ore \194\183 ~3g/h", "a farmed item keeps its name")
+eq(L.FarmIcon({ why = "STV coast chests" }), "Interface\\Icons\\INV_Fishingpole_02", "coast: a pole"); eq(L.FarmIcon({ why = "Badlands mithril" }), "Interface\\Icons\\INV_Pick_02", "ore: a pick")
+eq(L.Where({ where = "Orgrimmar auction house" }), "Orgrimmar auction house", "a plain where shows as it is"); eq(L.Where({ where = "AH" }), nil, "AH is not a place")
+
+-- 0.4.1: the live house re-derives every call
+local function post(price, floor) return { act = "post", key = "sell", id = 3860, qty = 20, price = price, floor = floor, gain = 1 } end
+local rp = L.Reprice(post(1400, 1100), { now = 1450, source = "live", at = 5 }, { held = 20, sellPrice = 350 })
+eq(rp.price, 1449, "just under the live lowest, above the analyser's price"); eq(rp.analyserPrice, 1400, "the analyser's price kept aside")
+eq(rp.live, true, "marked live"); eq(rp.liveAt, 5, "stamped"); eq(rp.gain, math.floor(1449 * 20 * 0.95 - L.PostDeposit(350, 20, 24)), "gain live after cut and deposit")
+rp = L.Reprice(post(1400, 1100), { now = 1300, source = "live" }, { held = 20 })
+eq(rp.price, 1299, "the market fell: just under the live lowest")
+rp = L.Reprice(post(1400, 1100), { now = 1050, source = "live" }, { held = 20 })
+eq(rp.act, "hold", "under the floor and he holds it: a hold"); eq(rp.why, "Low today", "low today")
+local gone, why = L.Reprice(post(1400, 1100), { now = 1050, source = "live" }, { held = 0 })
+eq(gone, nil, "under the floor and not held: hidden"); eq(why, "low today", "reason")
+rp = L.Reprice(post(1400, 1100), { now = 1101, source = "live" }, { held = 20 })
+eq(rp.price, 1100, "never under the floor")
+eq(L.Reprice(post(1400), { now = 1300, source = "data" }).price, 1400, "data is not live: untouched")
+eq(L.Reprice(post(1400), { now = 1300, source = "live" }, { held = 1 }).price, 1299, "no floor: just under")
+local buy = { act = "buy", key = "buy", id = 7966, qty = 20, price = 900 }
+eq(L.Reprice(buy, { now = 850, source = "live" }, { available = 12 }).qty, 12, "capped by the units under the max")
+local moved, reason = L.Reprice({ act = "buy", key = "buy", id = 7966, qty = 20, price = 900 }, { now = 950, source = "live" })
+eq(moved, nil, "live above the max: hidden"); eq(reason, "price moved", "price moved")
+local vend = { act = "vendor", key = "vendor", id = 2589, qty = 50, gain = 1 }
+eq(L.Reprice(vend, { now = 20, source = "live" }, { sellPrice = 25 }) ~= nil, true, "vendor pays more: still a vendor sale")
+local flop, flopWhy = L.Reprice({ act = "vendor", key = "vendor", id = 2589, qty = 50 }, { now = 40, source = "live" }, { sellPrice = 25 })
+eq(flop, nil, "the house pays more: the vendor call hides"); eq(flopWhy, "the house pays more", "reason")
+local keptLive, hiddenLive = L.RepriceAll({ post(1400, 1100), { act = "buy", key = "buy", id = 7966, qty = 1, price = 900 }, { act = "craft", id = 1 } },
+  function(id) if id == 3860 then return 1450, "live", 9 end if id == 7966 then return 950, "live", 9 end end,
+  function(call) return { held = 20 } end)
+eq(#keptLive, 2, "the moved buy is hidden"); eq(hiddenLive, 1, "one hidden"); eq(keptLive[1].price, 1449, "the post re-priced")
+eq(L.Calls({ sell = { { id = 1, call = "f", floor = 1100 } } }, now)[1].floor, 1100, "floor read from the row")
 
 -- 0.4.0: the Ledger says why, prices the product at the realised sale, knows a skill-up
 local ledgerPrices = {

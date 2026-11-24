@@ -9,6 +9,6 @@
         TenMinuteGoblin.ModeStep(-1)
     </Binding>
     <Binding name="TENMINUTEGOBLIN_TRACKER" category="ADDONS">
-        TenMinuteGoblin.DB().settings.tracker = not TenMinuteGoblin.DB().settings.tracker; TenMinuteGoblin.Tracker()
+        TenMinuteGoblin.ToggleTracker()
     </Binding>
 </Bindings>
