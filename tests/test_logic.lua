@@ -142,6 +142,21 @@ eq(L.Sentence({ key = "farm", act = "farm", id = 2772, gain = 30000 }, "Iron Ore
 eq(L.FarmIcon({ why = "STV coast chests" }), "Interface\\Icons\\INV_Fishingpole_02", "coast: a pole"); eq(L.FarmIcon({ why = "Badlands mithril" }), "Interface\\Icons\\INV_Pick_02", "ore: a pick")
 eq(L.Where({ where = "Orgrimmar auction house" }), "Orgrimmar auction house", "a plain where shows as it is"); eq(L.Where({ where = "AH" }), nil, "AH is not a place")
 
+do -- 0.4.x block (Lua 5.1: 200 locals per chunk)
+-- 0.4.2: a visit says what to buy; visits are detours; one row per seller
+local keena = { act = "visit", key = "vendor", id = 6330, qty = 5, price = 1600, gain = 6600, npc = 2810, where = { npc = 2810, name = "Keena", zone = "Arathi Highlands", mapId = 1417, x = 74, y = 33 } }
+eq(L.Sentence(keena, "Recipe: Curiously Tasty Omelet"), "Buy 5 Recipe: Curiously Tasty Omelet \194\183 16s", "a visit names the item, count and price")
+local hagrus = { act = "visit", npc = 3, where = { npc = 3, name = "Hagrus" }, items = { { id = 1, name = "Thread", qty = 10, price = 100 }, { id = 2, name = "Dye", qty = 5, price = 500 } } }
+eq(L.Sentence(hagrus), "Buy 2 items at Hagrus", "several items at one seller")
+eq(L.Sentence({ act = "visit", where = { name = "Keena" } }), "Buy at Keena", "never the vendor alone")
+local tiered = L.Calls({ vendor = { { id = 6330, act = "visit", tier = 1, call = "k1", npc = 2810 } }, buy = { { id = 1, tier = 1, call = "b1" } } }, now, nil, nil, 1)
+eq(#tiered, 1, "Adventure hides the visit even when the data tiers it 1"); eq(tiered[1].call, "b1", "the buy stays")
+eq(#L.Calls({ vendor = { { id = 6330, act = "visit", tier = 1, call = "k1", npc = 2810 } } }, now, nil, nil, 2), 1, "Detours shows it")
+local merged = L.MergeVisits({ { act = "visit", npc = 3, call = "h1", id = 1, name = "Thread", qty = 10, price = 100, gain = 500 },
+  { act = "buy", call = "b" }, { act = "visit", npc = 3, call = "h2", id = 2, name = "Dye", qty = 5, price = 500, gain = 700 }, { act = "visit", npc = 9, call = "k" } })
+eq(#merged, 3, "two Hagrus rows become one"); eq(#merged[1].items, 2, "both items listed"); eq(merged[1].gain, 1200, "gain summed"); eq(merged[1].merged[2], "h2", "the merged call ids kept")
+eq(L.Sentence(merged[1], "Thread"), "Buy 2 items", "the merged row counts its items")
+
 -- 0.4.1: the live house re-derives every call
 local function post(price, floor) return { act = "post", key = "sell", id = 3860, qty = 20, price = price, floor = floor, gain = 1 } end
 local rp = L.Reprice(post(1400, 1100), { now = 1450, source = "live", at = 5 }, { held = 20, sellPrice = 350 })
@@ -227,6 +242,20 @@ eq(L.Sentence({ key = "farm", act = "farm", id = 2772, gain = 30000 }, "Iron Ore
 eq(L.FarmIcon({ why = "STV coast chests" }), "Interface\\Icons\\INV_Fishingpole_02", "coast: a pole"); eq(L.FarmIcon({ why = "Badlands mithril" }), "Interface\\Icons\\INV_Pick_02", "ore: a pick")
 eq(L.Where({ where = "Orgrimmar auction house" }), "Orgrimmar auction house", "a plain where shows as it is"); eq(L.Where({ where = "AH" }), nil, "AH is not a place")
 
+-- 0.4.2: a visit says what to buy; visits are detours; one row per seller
+local keena = { act = "visit", key = "vendor", id = 6330, qty = 5, price = 1600, gain = 6600, npc = 2810, where = { npc = 2810, name = "Keena", zone = "Arathi Highlands", mapId = 1417, x = 74, y = 33 } }
+eq(L.Sentence(keena, "Recipe: Curiously Tasty Omelet"), "Buy 5 Recipe: Curiously Tasty Omelet \194\183 16s", "a visit names the item, count and price")
+local hagrus = { act = "visit", npc = 3, where = { npc = 3, name = "Hagrus" }, items = { { id = 1, name = "Thread", qty = 10, price = 100 }, { id = 2, name = "Dye", qty = 5, price = 500 } } }
+eq(L.Sentence(hagrus), "Buy 2 items at Hagrus", "several items at one seller")
+eq(L.Sentence({ act = "visit", where = { name = "Keena" } }), "Buy at Keena", "never the vendor alone")
+local tiered = L.Calls({ vendor = { { id = 6330, act = "visit", tier = 1, call = "k1", npc = 2810 } }, buy = { { id = 1, tier = 1, call = "b1" } } }, now, nil, nil, 1)
+eq(#tiered, 1, "Adventure hides the visit even when the data tiers it 1"); eq(tiered[1].call, "b1", "the buy stays")
+eq(#L.Calls({ vendor = { { id = 6330, act = "visit", tier = 1, call = "k1", npc = 2810 } } }, now, nil, nil, 2), 1, "Detours shows it")
+local merged = L.MergeVisits({ { act = "visit", npc = 3, call = "h1", id = 1, name = "Thread", qty = 10, price = 100, gain = 500 },
+  { act = "buy", call = "b" }, { act = "visit", npc = 3, call = "h2", id = 2, name = "Dye", qty = 5, price = 500, gain = 700 }, { act = "visit", npc = 9, call = "k" } })
+eq(#merged, 3, "two Hagrus rows become one"); eq(#merged[1].items, 2, "both items listed"); eq(merged[1].gain, 1200, "gain summed"); eq(merged[1].merged[2], "h2", "the merged call ids kept")
+eq(L.Sentence(merged[1], "Thread"), "Buy 2 items", "the merged row counts its items")
+
 -- 0.4.1: the live house re-derives every call
 local function post(price, floor) return { act = "post", key = "sell", id = 3860, qty = 20, price = price, floor = floor, gain = 1 } end
 local rp = L.Reprice(post(1400, 1100), { now = 1450, source = "live", at = 5 }, { held = 20, sellPrice = 350 })
@@ -306,7 +335,7 @@ eq(L.Sentence({ act = "buy", qty = 5, price = 1900, sellAt = 4500, sellBy = frid
 eq(L.Sentence({ act = "post", qty = 40, price = 53 }, "Mithril Head Trout"), "Post 40 Mithril Head Trout at 53c", "post sentence")
 eq(L.Sentence({ act = "hold", sellAt = 1400, by = "Thu" }, "Mithril Bar"), "Hold Mithril Bar \194\183 ~14s Thu", "hold sentence")
 eq(L.Sentence({ act = "vendor", qty = 55 }, "Catfish"), "Sell 55 Catfish to a vendor", "vendor sentence")
-eq(L.Sentence({ act = "visit", where = { name = "Kelsey Yance" } }), "Visit Kelsey Yance", "visit sentence")
+eq(L.Sentence({ act = "visit", where = { name = "Kelsey Yance" } }), "Buy at Kelsey Yance", "a visit without an item still says buy")
 eq(L.Sentence({ act = "craft", qty = 5 }, "Solid Grinding Stone"), "Craft 5 Solid Grinding Stone", "craft sentence")
 eq(L.Sentence({ key = "farm" }, "Mithril Ore"), "Farm Mithril Ore", "farm sentence")
 eq(L.Sentence({ act = "learn", price = 35000 }, "Plans: Golden Scale Coif"), "Get Plans: Golden Scale Coif for 3g 50s", "learn sentence")
@@ -425,6 +454,7 @@ eq(speedWord[1].sells, "slow", "Fast / Slow comes from the analyser's speed")
 eq(L.SpeedLevel({ speed = "dead" }), nil, "dead has no level"); eq(L.SpeedLevel({ sells = "fast" }), "fast", "no speed: the sells word")
 eq(select(2, L.ItemVerdict({})), "unproven", "no sells word")
 
+end -- 0.4.x block (Lua 5.1: 200 locals per chunk)
 -- Vendor flips -------------------------------------------------------------
 local flip = L.VendorFlip(50, 300)
 eq(flip.gain, 250, "flip gain")

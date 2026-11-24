@@ -907,9 +907,12 @@ function L.Calls(advice, now, outcomes, sessionStart, mode, keep)
           local id = row.call or (key .. ":" .. tostring(row.id or row.recipe or index))
           local outcome = type(outcomes[id]) == "table" and outcomes[id] or nil
           local state = outcome and (outcome.state or (outcome.done and "done")) or nil
+          -- a visit is a detour: never Adventure's, whatever the data says
+          local tier = tonumber(row.tier) or 1
+          if act == "visit" and tier < 2 then tier = 2 end
           local hidden = state == "pass"
             or (state == "later" and sessionStart ~= nil and (outcome.t or 0) >= sessionStart)
-            or (mode ~= nil and not L.InMode(row.tier, mode))
+            or (mode ~= nil and not L.InMode(tier, mode))
             or (keep ~= nil and state ~= "done" and keep(row, act) == false)
           if not hidden then
           table.insert(calls, {
@@ -936,7 +939,8 @@ function L.Calls(advice, now, outcomes, sessionStart, mode, keep)
             who = row.who,
             where = row.where,
             hold = row.hold,
-            tier = tonumber(row.tier) or 1,
+            tier = tier,
+            items = type(row.items) == "table" and row.items or nil,
             minutes = tonumber(row.mins or row.minutes) or L.ACT_MINUTES[act] or 1,
             state = state,
             done = state == "done" and (outcome.done or outcome.t) or nil,
@@ -1065,8 +1069,23 @@ function L.Sentence(call, name, fc)
   elseif act == "vendor" then
     text = "Sell " .. qty .. name .. " to a vendor"
   elseif act == "visit" then
-    local who = type(call.where) == "table" and call.where.name or name
-    text = "Visit " .. (who ~= "" and who or "the vendor")
+    -- what to buy there, never the vendor alone: one item with its price, or
+    -- "Buy 3 items at Hagrus" (the tooltip lists them)
+    local who = type(call.where) == "table" and call.where.name or nil
+    local items = type(call.items) == "table" and call.items or nil
+    if items and #items > 1 then
+      text = "Buy " .. #items .. " items" .. (who and (" at " .. who) or "")
+    else
+      local one = items and items[1] or nil
+      local what = (one and (one.name or (one.id and ("#" .. one.id)))) or ((name ~= "" and not name:match("^#")) and name) or nil
+      local n = (one and one.qty) or call.qty
+      local p = (one and one.price) or call.price
+      if what then
+        text = "Buy " .. ((type(n) == "number" and n > 0) and (n .. " ") or "") .. what .. (p and (" \194\183 " .. L.RoundMoney(p)) or "")
+      else
+        text = "Buy at " .. (who or "the vendor")
+      end
+    end
   elseif act == "craft" then
     text = "Craft " .. qty .. name
   elseif act == "farm" then
@@ -1254,6 +1273,33 @@ function L.TodayGroups(calls)
     end
   end
   return groups
+end
+
+-- Several visit calls at one seller become one call with `items` (the
+-- row says "Buy 3 items at Hagrus", the tooltip lists them); the merged
+-- call keeps the first one's id for Done / Pass, its gain is the sum.
+function L.MergeVisits(calls)
+  local out, byNpc = {}, {}
+  for _, call in ipairs(calls or {}) do
+    local act = call.act or L.ADVICE_ACTS[call.key] or ""
+    local npc = act == "visit" and call.done == nil and (call.npc or (type(call.where) == "table" and call.where.npc)) or nil
+    if npc then
+      local head = byNpc[npc]
+      if head then
+        head.items = head.items or { { id = head.id, name = head.name, qty = head.qty, price = head.price, gain = head.gain, call = head.call } }
+        table.insert(head.items, { id = call.id, name = call.name, qty = call.qty, price = call.price, gain = call.gain, call = call.call })
+        head.gain = (head.gain or 0) + (call.gain or 0)
+        head.merged = head.merged or { head.call }
+        table.insert(head.merged, call.call)
+      else
+        byNpc[npc] = call
+        table.insert(out, call)
+      end
+    else
+      table.insert(out, call)
+    end
+  end
+  return out
 end
 
 -- Vendor calls grouped by seller: { npc, name, zone, map, x, y, n, gain,

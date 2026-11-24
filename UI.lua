@@ -250,6 +250,8 @@ local function NewPage(def)
   page.showAllButton:Hide()
   page.title = S.Heading(page, def.name, 10, -8, (def.key == "today" or def.key == "money") and (W - 350) or (W - 20))
   page.title.rule:SetWidth(W - 20)
+  page.noteLine = S.Text(page, "", 14, -27, W - 28, 10, S.DIM)
+  page.noteLine:SetWordWrap(false)
   page.right = S.Text(page, "", nil, nil, 300, 11, S.GREY)
   page.right:SetPoint("TOPRIGHT", -12, -8)
   page.right:SetJustifyH("RIGHT")
@@ -311,6 +313,7 @@ function UI.Draw(page, animate)
   local view = page.view or { rows = {} }
   page.title:SetText(view.title or page.def.name)
   page.right:SetText(view.right or "")
+  page.noteLine:SetText(view.note or "")
   page.status:SetText(view.status or "")
   page.status:ClearAllPoints()
   page.status:SetPoint("BOTTOMLEFT", #page.stack > 0 and 110 or 14, 12)
@@ -382,6 +385,14 @@ local function CallModel(call)
   local name = L.Sentence(call, itemName or call.name or (call.recipe and tostring(call.recipe)), fc)
   local whereText, point = G.Where(call)
   local sub = whereText
+  if sub and point then sub = sub .. "  \194\183  Pin" end
+  if type(call.items) == "table" and #call.items > 1 then
+    local names = {}
+    for _, it in ipairs(call.items) do
+      table.insert(names, ((it.qty and it.qty > 1) and (it.qty .. " ") or "") .. (it.name or (it.id and G.ItemName(it.id)) or "?") .. (it.price and (" " .. L.RoundMoney(it.price)) or ""))
+    end
+    call.itemList = table.concat(names, "\n")
+  end
   if not sub then
     local note = call.note
     if note == "If you have" and (call.act == "post" or call.act == "hold") then note = nil end
@@ -393,6 +404,7 @@ local function CallModel(call)
   if flipNote then table.insert(tipParts, flipNote) end
   if call.note and call.note ~= sub then table.insert(tipParts, call.note) end
   if call.why and call.why ~= sub then table.insert(tipParts, call.why) end
+  if call.itemList then table.insert(tipParts, call.itemList) end
   -- a live-repriced row says so, small and dim
   if call.live then
     local live = G.LiveText(call.liveAt) or "live"
@@ -405,6 +417,7 @@ local function CallModel(call)
     name = name, sub = sub, risk = call.risk or (item and item.risk),
     b = call.gain and L.RoundGain(call.gain) or nil, bLabel = call.key == "farm" and "Per hour" or (fc and call.act == "buy") and "If it rises" or "Gain", bColor = S.GREEN,
     call = call, done = call.done ~= nil, keepable = sellable and call.id or nil,
+    word = call.done ~= nil and "Done" or nil, wordColor = S.DIM,
     waypoint = point, pinTitle = whereText,
     onClick = function() if G.DoCall(call) == "ah" then G.Print("Open the auction house") end end,
     tip = #tipParts > 0 and table.concat(tipParts, "  \194\183  ") or nil,
@@ -561,8 +574,9 @@ function UI.TodayView(page)
   local data = P.Data()
   local mine, others = G.Calls()
   local groups = L.TodayGroups(mine)
+  local notes = {}
   for _, note in ipairs(L.Notes(data and data.advice)) do
-    table.insert(rows, { name = note, section = true, icon = ICONS .. "INV_Misc_Note_02" })
+    if G.Mode() == 3 or not note:lower():match("g/h") then table.insert(notes, note) end
   end
   local lists = BagLists(page.showAll)
   page.hidden = lists.hidden + (G.hiddenCrafts or 0)
@@ -571,7 +585,11 @@ function UI.TodayView(page)
   for _, m in ipairs(lists.Vendor) do table.insert(bagRows, m) end
   if #groups.now > 0 or #bagRows > 0 then
     table.insert(rows, Section("Do now", #groups.now + (#bagRows > 0 and 1 or 0)))
-    for _, call in ipairs(groups.now) do table.insert(rows, CallModel(call)) end
+    local doneRows = {}
+    for _, call in ipairs(groups.now) do
+      if call.done ~= nil then table.insert(doneRows, CallModel(call)) else table.insert(rows, CallModel(call)) end
+    end
+    for _, m in ipairs(doneRows) do table.insert(rows, m) end
     if #bagRows > 0 then
       table.insert(rows, Section("Bags", #bagRows, function()
         UI.Show(page, { title = "Bags", rows = bagRows }, true)
@@ -623,7 +641,8 @@ function UI.TodayView(page)
     table.insert(rows, Section("Today's calls", nil, function() UI.Show(page, UI.DayView(page), true) end))
   end
   local empty, action = ScanEmpty("Nothing to do")
-  return { title = G.Brief() or "Today", rows = rows, empty = empty, action = action }
+  return { title = G.Brief() or "Today", rows = rows, empty = empty, action = action,
+    note = #notes > 0 and table.concat(notes, "  \194\183  ") or nil }
 end
 
 -- A remembered call as a row: its words from the seen store, the outcome.

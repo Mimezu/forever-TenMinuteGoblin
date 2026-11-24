@@ -163,7 +163,10 @@ A row of an advice list (a call):
 `{ call = id, act, id = itemID, recipe, name, qty, price, until, tier = 1|2|3, mins, gain,
 why, note, who = charKey, where = "AH" | vendor and zone, hold = "sell later", from = buy callId }`.
 `act`: buy, post, hold, craft, visit, farm, vendor, learn ("Get"), mail ("Send"). Missing
-`act` means the list's verb; missing `tier` means 1. Post calls may carry `floor` (never post
+`act` means the list's verb; missing `tier` means 1 (a visit is always at least tier 2). A visit
+row names what to buy (`name`/`id`, `qty`, `price`, or `items = { { id, name, qty, price } }`);
+several visit calls at one `npc` show as one row ("Buy 3 items at Hagrus"), Done closes them all.
+Post calls may carry `floor` (never post
 under it). The live house re-derives every call whose item has a newer live minimum: a post is
 priced 1c under the live lowest (never under `floor`, else `items[id].floor`, else `fc.low`, else
 level x holdBelow; a live lowest above the analyser's price lifts it), its gain recomputed; a

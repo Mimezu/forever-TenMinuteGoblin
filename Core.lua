@@ -1351,6 +1351,7 @@ function G.Calls()
     return { floor = floor, held = G.Holdings(call.id), sellPrice = G.SellPrice(call.id), rules = G.Rules() }
   end)
   G.hiddenCrafts = (hiddenCrafts or 0) + (hiddenLive or 0)
+  mine = L.MergeVisits(mine)
   L.Seen(db.seen, mine, Now())
   return mine, others
 end
@@ -1473,7 +1474,9 @@ function G.DoCall(call)
     if G.UI then G.UI.Open("ledger") end
     return "ledger"
   elseif act == "visit" or act == "learn" or act == "farm" then
-    local where = call.where or call.why or ""
+    local text, point = G.Where(call)
+    if point and G.Waypoint(point, text) then return "pin" end
+    local where = text or (type(call.where) == "string" and call.where) or call.why or ""
     Print((call.name or (call.id and G.ItemName(call.id)) or L.ACT_WORDS[act] or "") .. (where ~= "" and (" \194\183 " .. where) or ""))
     return "where"
   end
@@ -1482,6 +1485,14 @@ end
 
 function G.SetCallState(callId, state, extra)
   if type(callId) ~= "string" then return end
+  -- a merged seller row: every call at that seller
+  for _, call in ipairs((G.Calls())) do
+    if call.call == callId and type(call.merged) == "table" then
+      for _, id in ipairs(call.merged) do
+        if id ~= callId then L.SetCallState(db.calls, id, state, Now(), extra) end
+      end
+    end
+  end
   local o = L.SetCallState(db.calls, callId, state, Now(), extra)
   if o and state == "done" and o.from and type(db.calls[o.from]) == "table" then
     db.calls[o.from].sold = Now()
