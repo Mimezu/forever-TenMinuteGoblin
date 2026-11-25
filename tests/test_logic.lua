@@ -157,6 +157,26 @@ local merged = L.MergeVisits({ { act = "visit", npc = 3, call = "h1", id = 1, na
 eq(#merged, 3, "two Hagrus rows become one"); eq(#merged[1].items, 2, "both items listed"); eq(merged[1].gain, 1200, "gain summed"); eq(merged[1].merged[2], "h2", "the merged call ids kept")
 eq(L.Sentence(merged[1], "Thread"), "Buy 2 items", "the merged row counts its items")
 
+-- 0.5.2: merchant flips at the realised anchor, never dead / no-buy / already held; visits near first
+local nerrist = { items = { [6330] = { cost = 1600 }, [4291] = { cost = 2000 }, [12228] = { cost = 12000 } } }
+local mprice = function(id)
+  if id == 6330 then return { ah = 4900, anchor = 2100, sells = "slow", speed = "slow", sellPrice = 400 } end   -- Omelet recipe: realised 21s
+  if id == 4291 then return { ah = 2499, level = 2400, anchor = 2300, sells = "fast", speed = "fast", sellPrice = 50 } end -- Heavy Silken Thread
+  if id == 12228 then return { ah = 19600, anchor = 15000, sells = "fast", speed = "dead", sellPrice = 300 } end  -- Spiced Chili Crab: dead
+end
+local mitems = L.MerchantItems(nerrist, mprice, function(id) return "i" .. id end, { nobuy = function(id) return id == 4291 and "thin" or nil end, held = function(id) return id == 6330 and 2 or 0 end })
+eq(#mitems, 3, "three items judged")
+local byId = {}
+for _, it in ipairs(mitems) do byId[it.id] = it end
+eq(byId[6330].usual, 2100, "valued at the realised anchor, not the 49s listing"); eq(byId[6330].held, 2, "he holds two unsold")
+eq(L.MerchantFlip(byId[6330]), nil, "held unsold: no flip"); eq(L.MerchantFlip(byId[4291]), nil, "no-buy: no flip"); eq(L.MerchantFlip(byId[12228]), nil, "dead: no flip")
+eq(L.VendorMark(mitems), nil, "Nerrist is not worth the walk")
+eq(L.MerchantFlip({ cost = 1600, usual = 2100, sells = "slow", sellPrice = 400 }), nil, "21s realised against 16s: too thin")
+eq(L.MerchantFlip({ cost = 1600, usual = 6000, sells = "fast", sellPrice = 400 }) ~= nil, true, "a real margin flips")
+local nearCalls, farCalls = L.SplitByZone({ { call = "a", where = { mapId = 1 } }, { call = "b", where = { mapId = 2 } }, { call = "c" } }, 1)
+eq(#nearCalls, 2, "his zone and the placeless"); eq(#farCalls, 1, "elsewhere"); eq(farCalls[1].call, "b", "the far one")
+eq(#select(2, L.SplitByZone({ { call = "b", where = { mapId = 2 } } }, nil)), 0, "no zone known: nothing is far")
+
 -- 0.5.0: live tiers, needs after reachable stock, skill-up ordering
 local tiers = L.Tiers({ { unit = 1400, qty = 20 }, { unit = 1, qty = 1 }, { unit = 1350, qty = 5 }, { unit = 1500, qty = 100 } })
 eq(tiers[1].unit, 1, "sorted by unit"); eq(tiers[3].cum, 26, "running total")
@@ -296,6 +316,26 @@ local merged = L.MergeVisits({ { act = "visit", npc = 3, call = "h1", id = 1, na
   { act = "buy", call = "b" }, { act = "visit", npc = 3, call = "h2", id = 2, name = "Dye", qty = 5, price = 500, gain = 700 }, { act = "visit", npc = 9, call = "k" } })
 eq(#merged, 3, "two Hagrus rows become one"); eq(#merged[1].items, 2, "both items listed"); eq(merged[1].gain, 1200, "gain summed"); eq(merged[1].merged[2], "h2", "the merged call ids kept")
 eq(L.Sentence(merged[1], "Thread"), "Buy 2 items", "the merged row counts its items")
+
+-- 0.5.2: merchant flips at the realised anchor, never dead / no-buy / already held; visits near first
+local nerrist = { items = { [6330] = { cost = 1600 }, [4291] = { cost = 2000 }, [12228] = { cost = 12000 } } }
+local mprice = function(id)
+  if id == 6330 then return { ah = 4900, anchor = 2100, sells = "slow", speed = "slow", sellPrice = 400 } end   -- Omelet recipe: realised 21s
+  if id == 4291 then return { ah = 2499, level = 2400, anchor = 2300, sells = "fast", speed = "fast", sellPrice = 50 } end -- Heavy Silken Thread
+  if id == 12228 then return { ah = 19600, anchor = 15000, sells = "fast", speed = "dead", sellPrice = 300 } end  -- Spiced Chili Crab: dead
+end
+local mitems = L.MerchantItems(nerrist, mprice, function(id) return "i" .. id end, { nobuy = function(id) return id == 4291 and "thin" or nil end, held = function(id) return id == 6330 and 2 or 0 end })
+eq(#mitems, 3, "three items judged")
+local byId = {}
+for _, it in ipairs(mitems) do byId[it.id] = it end
+eq(byId[6330].usual, 2100, "valued at the realised anchor, not the 49s listing"); eq(byId[6330].held, 2, "he holds two unsold")
+eq(L.MerchantFlip(byId[6330]), nil, "held unsold: no flip"); eq(L.MerchantFlip(byId[4291]), nil, "no-buy: no flip"); eq(L.MerchantFlip(byId[12228]), nil, "dead: no flip")
+eq(L.VendorMark(mitems), nil, "Nerrist is not worth the walk")
+eq(L.MerchantFlip({ cost = 1600, usual = 2100, sells = "slow", sellPrice = 400 }), nil, "21s realised against 16s: too thin")
+eq(L.MerchantFlip({ cost = 1600, usual = 6000, sells = "fast", sellPrice = 400 }) ~= nil, true, "a real margin flips")
+local nearCalls, farCalls = L.SplitByZone({ { call = "a", where = { mapId = 1 } }, { call = "b", where = { mapId = 2 } }, { call = "c" } }, 1)
+eq(#nearCalls, 2, "his zone and the placeless"); eq(#farCalls, 1, "elsewhere"); eq(farCalls[1].call, "b", "the far one")
+eq(#select(2, L.SplitByZone({ { call = "b", where = { mapId = 2 } } }, nil)), 0, "no zone known: nothing is far")
 
 -- 0.5.0: live tiers, needs after reachable stock, skill-up ordering
 local tiers = L.Tiers({ { unit = 1400, qty = 20 }, { unit = 1, qty = 1 }, { unit = 1350, qty = 5 }, { unit = 1500, qty = 100 } })
@@ -844,8 +884,8 @@ eq(L.NpcID("Player-1234-0005ABCD"), nil, "player guid is not an npc")
 eq(L.NpcID(nil), nil, "npc id nil")
 local merchant = { items = { [7995] = { cost = 3500, stack = 1, limited = 1 }, [4291] = { cost = 400, stack = 1 } } }
 local list = L.MerchantItems(merchant, function(id)
-  if id == 7995 then return { ah = 30000, sells = "slow", sellPrice = 875 } end
-  return { ah = 5000, sells = "fast" }
+  if id == 7995 then return { ah = 30000, anchor = 30000, sells = "slow", sellPrice = 875 } end
+  return { ah = 5000, level = 5000, sells = "fast" }
 end, function(id) return id == 7995 and "Plans" or "Thread" end)
 eq(#list, 2, "merchant items listed"); eq(list[1].name, "Plans", "merchant items sorted by name")
 eq(list[1].stock, 1, "limited stock kept"); eq(list[2].stock, nil, "unlimited stock nil")

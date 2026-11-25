@@ -589,6 +589,10 @@ function L.MerchantFlip(item, rules)
   if item.stock ~= nil and item.stock <= 0 then
     return nil
   end
+  -- the analyser's word: dead or no-buy items never; nor what he already
+  -- holds unsold (bags and the house)
+  if item.speed == "dead" or item.nobuy then return nil end
+  if (tonumber(item.held) or 0) > 0 then return nil end
   local gain = item.usual * L.AH_CUT - item.cost - L.Deposit(item.sellPrice)
   if gain < rules.merchantMinGain then
     return nil
@@ -1443,6 +1447,17 @@ function L.VisitProgress(call, outcomes, leftFn)
   return call.remaining
 end
 
+-- Calls near him (the seller's map is his) and the rest. A call without a
+-- place counts as near.
+function L.SplitByZone(calls, zone)
+  local near, far = {}, {}
+  for _, call in ipairs(calls or {}) do
+    local map = type(call.where) == "table" and call.where.mapId or nil
+    if zone ~= nil and map ~= nil and map ~= zone then table.insert(far, call) else table.insert(near, call) end
+  end
+  return near, far
+end
+
 -- Vendor calls grouped by seller: { npc, name, zone, map, x, y, n, gain,
 -- calls }, the player's own zone first, then by gain. merchants: the saved
 -- merchants by npc; playerZone: his map id (optional).
@@ -1945,21 +1960,28 @@ end
 -- Items of a saved merchant that can be judged: list for L.VendorMark.
 -- merchant = { items = { [id] = { cost, stack, limited } } },
 -- price(id) -> { ah, sells, sellPrice }, name(id) -> string|nil.
-function L.MerchantItems(merchant, price, name)
+-- opts (optional): nobuy(id) -> reason, held(id) -> units he holds unsold.
+-- The value is the analyser's realised anchor (else its level), never a
+-- listing price.
+function L.MerchantItems(merchant, price, name, opts)
   local list = {}
   if type(merchant) ~= "table" or type(merchant.items) ~= "table" then
     return list
   end
+  opts = opts or {}
   for id, entry in pairs(merchant.items) do
     local p = price(id) or {}
     table.insert(list, {
       id = id,
       name = name and name(id) or tostring(id),
       cost = entry.cost,
-      usual = p.ah,
+      usual = p.anchor or p.level,
       sells = p.sells,
+      speed = p.speed,
       sellPrice = p.sellPrice,
       stock = entry.limited,
+      nobuy = opts.nobuy and opts.nobuy(id) or nil,
+      held = opts.held and opts.held(id) or nil,
     })
   end
   table.sort(list, function(a, b) return (a.name or "") < (b.name or "") end)

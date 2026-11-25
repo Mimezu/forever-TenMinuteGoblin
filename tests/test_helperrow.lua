@@ -107,6 +107,19 @@ eq(R.Silver(99999999), 65535, "silver capped")
 eq(R.NpcID("Creature-0-4234-0-11-1286-0000123456"), 1286, "npc id from a guid")
 eq(R.NpcID("Player-1-00001234"), nil, "a player is no vendor")
 eq(R.NpcID(nil), nil, "no guid")
+-- 0.5.2: secret GUIDs are nothing; what is worth a card
+issecretvalue = function(v) return type(v) == "table" and v.secret == true end
+eq(R.NpcID({ secret = true }), nil, "a secret guid is skipped without string work")
+eq(R.NpcID("Creature-0-4234-1-123-3344-000A1B2C3D"), 3344, "a plain guid still reads")
+issecretvalue = nil
+eq(R.Worth({ act = "craft", gain = 1800 }), false, "an 18s craft is no card")
+eq(R.Worth({ act = "visit", gain = 4000 }), false, "a small visit is no card")
+eq(R.Worth({ act = "buy", gain = 20000 }), true, "a 2g deal is")
+eq(R.Worth({ act = "buy", gain = 9000 }, { bigDeal = 8000 }), true, "the rules set the bar")
+eq(R.Worth({ act = "post", gain = 300, tier = 1 }), true, "his own tier-1 post is")
+eq(R.Worth({ act = "post", gain = 300, tier = 2 }), false, "a tier-2 post is not")
+eq(R.Worth({ act = "post", gain = 300, tier = 1, live = true }), false, "a live sell under the bar is not")
+eq(R.Worth(nil), false, "no call")
 
 if fails == 0 then
   print("test_helperrow: ok")

@@ -670,7 +670,17 @@ end
 -- owned list (a sale, an expiry, a cancel). The post is "gone" until its
 -- mail says what happened; a real cancel comes from the CancelAuction hook.
 function G.AuctionCancelled(auctionID)
-  return M.PostGone(me.posts, auctionID, Now()) ~= nil
+  local post = M.PostGone(me.posts, auctionID, Now())
+  if post and post.item then
+    -- its units leave the stock now; the owned list is asked again shortly
+    local entry = me.inventory.auctions[post.item]
+    if entry then
+      entry.n = math.max(0, (entry.n or 0) - math.max(0, (post.qty or 1) - (post.soldQty or 0)))
+      if entry.n == 0 then me.inventory.auctions[post.item] = nil end
+    end
+    C_Timer.After(0.5, QueryOwned)
+  end
+  return post ~= nil
 end
 
 -- Units of an item held anywhere on the account (bags, bank, mail, auctions).
@@ -1059,7 +1069,10 @@ end
 local function LiveMark(npcID)
   local merchant = db.merchants[npcID]
   if type(merchant) ~= "table" then return nil end
-  local items = L.MerchantItems(merchant, P.Price, function(id) return G.Item(id) end)
+  local items = L.MerchantItems(merchant, P.Price, function(id) return G.Item(id) end, {
+    nobuy = G.NoBuy,
+    held = function(id) return (me.inventory.bags[id] or 0) + ((me.inventory.auctions[id] and me.inventory.auctions[id].n) or 0) end,
+  })
   return L.VendorMark(items, G.Rules())
 end
 
@@ -1067,6 +1080,8 @@ end
 function G.VendorMark(npcID)
   npcID = tonumber(npcID)
   if not npcID or not db then return nil end
+  local visited = db.visited[npcID]
+  if visited and (Now() - visited) < L.DAY then return nil end
   local cached = markCache[npcID]
   if cached ~= nil then return cached or nil end
   local mark = G.ComputeVendorMark(npcID)
@@ -1919,8 +1934,9 @@ local function SettleMoney()
     if dir then
       local day = M.Day(Now())
       M.Record(G.MoneyStore(), day, dir, cat, math.abs(delta))
-      if dir == "in" and ctx.mail and ctx.mailAuction then
-        -- an auction mail's money, settled before its mail was consumed
+      if dir == "in" and ctx.mail then
+        -- mailbox money settled before its mail was consumed: a sale mail
+        -- read later takes it back out of whatever it was booked as
         M.LedgerAdd(settled, delta, GetTime(), { day = day, cat = cat })
       end
       if cat == "ahbuy" and active then G.CheckBuyCalls() end
@@ -1973,7 +1989,13 @@ local function HookMoneySources()
   -- a take: the mail is read now (OnTake), and money from a seller invoice is known as such
   local function MailMoney(index)
     OnTake(index)
-    ctx.mailAuction = Safe(GetInboxInvoiceInfo, index) == "seller"
+    local invoiceType = Safe(GetInboxInvoiceInfo, index)
+    local m = taking and taking.mail or nil
+    local bySubject = m and soldMailPattern and type(m.subject) == "string" and m.subject:match(soldMailPattern) ~= nil
+    ctx.mailAuction = invoiceType == "seller" or bySubject or false
+    if db.settings.debug then
+      Print(("mail take: %s · invoice %s · %s"):format(tostring(m and m.subject), tostring(invoiceType), L.Money(m and m.money or 0)))
+    end
   end
   if type(TakeInboxMoney) == "function" then hooksecurefunc("TakeInboxMoney", MailMoney) end
   if type(AutoLootMailItem) == "function" then hooksecurefunc("AutoLootMailItem", MailMoney) end
@@ -1988,12 +2010,16 @@ local function HookMoneySources()
       local units = tonumber(quantity) or stack
       local cost = math.floor(price * units / stack)
       local p = P.Price(itemID)
-      if p and L.MerchantFlip({ cost = price / stack, usual = p.ah, sells = p.sells, sellPrice = p.sellPrice }, G.Rules()) then
+      local keep = G.KeepReason(itemID)
+      local flip = not keep and p and L.MerchantFlip({ cost = price / stack, usual = p.anchor or p.level, sells = p.sells, speed = p.speed,
+        sellPrice = p.sellPrice, nobuy = G.NoBuy(itemID) }, G.Rules())
+      if flip then
         M.FlipBought(db.money.flips, itemID, cost)
         G.Changed("money")
       end
-      G.VendorBought(itemID, units, cost)
-      CAP.LotAdd(db.lots, itemID, units, cost, Now())
+      local onCall = G.VendorBought(itemID, units, cost)
+      -- his own gear (a pole, a tool) is not a flip: lots only for resale
+      if (flip or onCall) and not keep then CAP.LotAdd(db.lots, itemID, units, cost, Now()) end
     end)
   end
 end
@@ -2132,10 +2158,13 @@ end
 
 function handlers.PLAYER_LOGOUT()
   if not me then return end
+  -- the containers may already be unloaded: an empty read keeps the last snapshot
   local bags, greens = {}, {}
   ReadBags(0, NUM_BAG_SLOTS or 4, bags, greens)
-  me.inventory.bags, me.inventory.greens = bags, greens
-  me.inventory.updated.bags = Now()
+  if next(bags) then
+    me.inventory.bags, me.inventory.greens = bags, greens
+    me.inventory.updated.bags = Now()
+  end
   local gold = GetMoney()
   if type(gold) == "number" and gold > 0 then me.gold = gold end
 end

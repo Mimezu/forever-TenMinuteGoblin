@@ -300,7 +300,14 @@ function M.PostSale(posts, itemID, count, now, extra)
     end
   end
   if #candidates == 0 then return nil, false end
+  -- the post priced like the sale first (within 2%), then one with room for
+  -- the whole count, then the nearest price, then the oldest
+  local function same(p)
+    return unit and p.unit and math.abs(p.unit - unit) <= math.max(1, unit * 0.02)
+  end
   table.sort(candidates, function(a, b)
+    local sameA, sameB = same(a) or false, same(b) or false
+    if sameA ~= sameB then return sameA end
     local fitA, fitB = ((a.qty or 1) - (a.soldQty or 0)) >= count, ((b.qty or 1) - (b.soldQty or 0)) >= count
     if fitA ~= fitB then return fitA end
     if unit and a.unit and b.unit and a.unit ~= b.unit then return math.abs(a.unit - unit) < math.abs(b.unit - unit) end

@@ -614,8 +614,16 @@ function UI.TodayView(page)
     for _, m in ipairs(holdRows) do if not m.call then table.insert(rows, m) end end
   end
   if #groups.later > 0 then
+    local nearCalls, farCalls = L.SplitByZone(groups.later, G.me.zone)
     table.insert(rows, Section("Later", #groups.later))
-    for _, call in ipairs(groups.later) do table.insert(rows, CallModel(call)) end
+    for _, call in ipairs(nearCalls) do table.insert(rows, CallModel(call)) end
+    if #farCalls > 0 then
+      table.insert(rows, Section("Elsewhere", #farCalls, function()
+        local list = {}
+        for _, call in ipairs(farCalls) do table.insert(list, CallModel(call)) end
+        UI.Show(page, { title = "Elsewhere", rows = list }, true)
+      end))
+    end
   end
   if #others > 0 then
     table.insert(rows, Section("Other chars", #others, function()

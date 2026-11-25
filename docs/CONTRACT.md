@@ -136,7 +136,8 @@ TenMinuteGoblinData = {
   rules = { cut, minGain, minLot, lotSize, minDays, minQty, maxSpread, maxAge, buyRatio,
             vendorRatio, flipMinGain, merchantMinGain, craftMinProfit, craftMargin,
             holdBelow, postAbove, fastCoverage, buyBelow, minConf,
-            deposit = { [2] = 0.05, [8] = 0.20, [24] = 0.60 } },  -- any subset; the rest falls back
+            deposit = { [2] = 0.05, [8] = 0.20, [24] = 0.60 },
+            bigDeal = copper },                                 -- a row event (helper card) needs this gain
   -- deposit: share of the vendor price per unit by duration (measured 5% / 20% at 2 h / 8 h)
   budget = copper,
   budgets = {...}, conf = {...}, weights = {...},          -- read through, not used yet
@@ -167,6 +168,8 @@ TenMinuteGoblinData = {
     -- A plan drives the brief "Plan · ~N min · +X · ~Y/h" (login card, Today, tracker
     -- header); the tracker lists its order first, then "More n".
   },
+  -- VendorMark(npc) is nil for a vendor he visited today; a live mark values items at `anchor`
+  -- (else `level`), never a listing, and skips dead / nobuy items and items he holds unsold.
   vendors = { [npcID] = { gain, items = { itemID, ... }, why, tier,
                           name, zone, map, x, y, item, itemName } },  -- the seller and its best item
   nobuy = { [itemID] = "reason" | { why } },               -- never a deal; the reason shows in the tooltip

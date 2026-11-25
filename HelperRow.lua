@@ -27,8 +27,12 @@ R.MARKER = { 0, 1, 0 }
 R.EVENT = { vendor = 1, merchant = 2, ah = 3, sellnow = 4, flip = 5, done = 6, state = 7 }
 R.ADVICE_KEYS = { "sell", "hold", "buy", "vendor", "craft", "farm", "learn" }
 R.CELL_DEFAULT = 4
--- a vendor seen is said again after this long (the helper spaces it too)
-R.VENDOR_AGAIN = 900
+-- a vendor seen is said once a session (the helper never repeats a notice)
+R.VENDOR_AGAIN = 10 * 365 * 86400
+-- a row event is a worth-it moment: a gain this big (rules.bigDeal), or his own tier-1 post
+R.BIG_DEAL = 15000
+R.SMALL = 5000              -- a craft or visit under this never wakes the helper
+R.SCAN_GAP = 0.5            -- unit scans at most this often
 
 local floor = math.floor
 
@@ -149,12 +153,27 @@ function R.Silver(copper)
   return math.min(floor(copper / 100), 65535)
 end
 
--- "Creature-0-...-<npcID>-..." -> npcID
+-- "Creature-0-...-<npcID>-..." -> npcID. A secret GUID (this client hands
+-- them out in combat and instances) is nothing to us: no string work on it.
 function R.NpcID(guid)
+  if issecretvalue and issecretvalue(guid) then return nil end
   if type(guid) ~= "string" then return nil end
-  local kind, _, _, _, _, id = string.match(guid, "^(%a+)%-(%d+)%-(%d+)%-(%d+)%-(%d+)%-(%d+)")
-  if kind ~= "Creature" and kind ~= "Vehicle" then return nil end
+  local ok, kind, _, _, _, _, id = pcall(string.match, guid, "^(%a+)%-(%d+)%-(%d+)%-(%d+)%-(%d+)%-(%d+)")
+  if not ok or (kind ~= "Creature" and kind ~= "Vehicle") then return nil end
   return tonumber(id)
+end
+
+-- Is a call worth a card? gain >= bigDeal, or a tier-1 post of his own
+-- goods; crafts and visits under R.SMALL never. rules may carry bigDeal.
+function R.Worth(call, rules)
+  if type(call) ~= "table" then return false end
+  local big = (rules and tonumber(rules.bigDeal)) or R.BIG_DEAL
+  local gain = tonumber(call.gain) or 0
+  local act = call.act
+  if (act == "craft" or act == "visit" or act == "learn") and gain < R.SMALL then return false end
+  if gain >= big then return true end
+  if act == "post" and (tonumber(call.tier) or 1) == 1 and not call.live then return true end
+  return false
 end
 
 ---------------------------------------------------------------------------
@@ -256,15 +275,25 @@ local function Flags()
   state.combat = (InCombatLockdown and InCombatLockdown()) or (UnitAffectingCombat and UnitAffectingCombat("player")) or false
 end
 
--- A vendor worth a visit in sight (nameplate, target, mouseover).
+-- A vendor worth a visit in sight (nameplate, target, mouseover): once a
+-- session per NPC, never one he visited today, never in combat, scans at
+-- most twice a second.
+local lastScan = 0
 local function VendorSeen(unit)
+  if state.combat or (InCombatLockdown and InCombatLockdown()) then return end
+  if Now() - lastScan < R.SCAN_GAP then return end
+  lastScan = Now()
   if not (UnitExists and UnitExists(unit)) or not G.VendorMark then return end
-  local npc = R.NpcID(UnitGUID(unit))
+  local guid = UnitGUID and UnitGUID(unit)
+  local npc = R.NpcID(guid)
   if not npc then return end
-  local last = seenVendor[npc]
-  if last and Now() - last < R.VENDOR_AGAIN then return end
+  if seenVendor[npc] then return end
+  local visited = G.db and G.db.visited and G.db.visited[npc]
+  if visited and (time() - visited) < 86400 then return end
   local mark = G.VendorMark(npc)
   if not (mark and (mark.gain or 0) > 0) then return end
+  local big = (G.Rules and G.Rules().bigDeal) or R.BIG_DEAL
+  if (mark.gain or 0) < big then return end
   seenVendor[npc] = Now()
   Send(R.EVENT.vendor, npc, R.Silver(mark.gain))
 end
@@ -304,12 +333,15 @@ local function LiveLook()
   if not state.ah or not G.LiveCalls then return end
   local ok, calls = pcall(G.LiveCalls)
   if not ok or type(calls) ~= "table" then return end
+  local rules = G.Rules and G.Rules() or nil
   for _, c in ipairs(calls) do
     local key = tostring(c.id) .. ":" .. tostring(c.act)
     if c.id and not c.done and not liveSaid[key] then
       liveSaid[key] = Now()
-      Send(c.act == "post" and R.EVENT.sellnow or R.EVENT.flip, c.id, R.Silver(c.gain))
-      return
+      if R.Worth(c, rules) then
+        Send(c.act == "post" and R.EVENT.sellnow or R.EVENT.flip, c.id, R.Silver(c.gain))
+        return
+      end
     end
   end
 end
@@ -319,6 +351,7 @@ local function CallDone(callId)
   local data = TenMinuteGoblinData
   local advice = type(data) == "table" and data.advice or nil
   local call = G.CurrentCalls and G.CurrentCalls()[callId] or nil
+  if call and not R.Worth(call, G.Rules and G.Rules() or nil) then return end
   local id = call and tonumber(call.id) or 0
   local gain = call and tonumber(call.gain) or 0
   Send(R.EVENT.done, id, R.Silver(gain), R.CallIndex(advice, callId))

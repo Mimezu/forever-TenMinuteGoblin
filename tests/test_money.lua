@@ -215,6 +215,16 @@ eq(M.PostRemaining(nil, 1), 0, "remaining nil post")
 eq(cls(-500, { mail = true, cod = 500 }), "out:cod", "cod payment")
 eq(M.Rows({ cats = { ["out:cod"] = 5 } }, "out")[1].label, "COD", "cod labelled")
 
+-- 0.5.2: the sale lands on the post priced like it
+local fang = {}
+M.PostRecord(fang, { id = 23, item = 5637, qty = 1, unit = 299, t = t0 })        -- Large Fang 2s99
+M.PostRecord(fang, { id = 36, item = 5637, qty = 1, unit = 150, t = t0 + 100 })  -- Large Fang 1s50
+eq(M.PostSale(fang, 5637, 1, t0 + 500, { got = 150, unit = 150 }).id, 36, "the 1s50 sale lands on the 1s50 post")
+local eggs = {}
+M.PostRecord(eggs, { id = 1, item = 11166, qty = 3, unit = 100, t = t0 })
+M.PostRecord(eggs, { id = 2, item = 11166, qty = 4, unit = 124, t = t0 + 10 })
+eq(M.PostSale(eggs, 11166, 4, t0 + 500, { got = 496, unit = 124 }).id, 2, "4 x 1s24 lands on the 4 x 1s24 post")
+
 -- 0.4.4: gone is not cancelled; expiries match the post that ended; sales never over-fill
 local gp = {}
 M.PostRecord(gp, { id = 1, item = 3860, qty = 20, unit = 1364, dur = 2, t = t0 })
