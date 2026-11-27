@@ -6,6 +6,12 @@
 -- (WowHelperData.goblinRow == 1) and the strip is on. Self-contained: nothing else in the addon
 -- knows this file. Pure parts (Encode, Decode, Crc8, CallIndex) are tested with lua5.1.
 --
+-- One line, never two: Gamepad Companion's compact strip (its HelperLink.lua) can carry this
+-- row's fields in its own line. It reads them with R.Fields(), sets R.Changed (called after every
+-- change here, so it redraws) and R.Carried (true only while its compact line carries them and
+-- WoW Helper reads them there). Only then is this row not drawn; without Gamepad Companion, or
+-- with its rows stacked, everything here is as before.
+--
 -- | bits  | field                                                                   |
 -- | 0-3   | seq: +1 per event                                                       |
 -- | 4-7   | event: 1 vendor seen · 2 merchant open · 3 AH open · 4 sell now · 5 flip · 6 call done · 7 state |
@@ -146,6 +152,11 @@ function R.CallIndex(advice, callId)
   return 0
 end
 
+-- WoW Helper reads the goblin row at all (its data addon's word).
+function R.HelperReads(data)
+  return type(data) == "table" and (data.goblinRow == 1 or data.goblinRow == true)
+end
+
 -- Copper -> silver for the row's value (capped).
 function R.Silver(copper)
   copper = tonumber(copper) or 0
@@ -189,11 +200,20 @@ local clearAt
 
 local function Now() return GetTime and GetTime() or 0 end
 
--- WoW Helper reads this row, and the strip is on.
+-- WoW Helper reads this row, the strip is on, and Gamepad Companion's compact line is not
+-- carrying the fields itself (R.Carried, set by it; nil without it).
 local function On()
-  local d = WowHelperData
   local link = GamepadCompanionHapticsDB and GamepadCompanionHapticsDB.link
-  return type(d) == "table" and (d.goblinRow == 1 or d.goblinRow == true) and type(link) == "table" and link.on == true
+  if not (R.HelperReads(WowHelperData) and type(link) == "table" and link.on == true) then return false end
+  return not (type(R.Carried) == "function" and R.Carried())
+end
+
+-- The row's fields now, for Gamepad Companion's compact line (nil: WoW Helper does not read
+-- the goblin row). The same table the row is drawn from; read, never kept or changed.
+function R.Fields()
+  if not R.HelperReads(WowHelperData) then return nil end
+  state.mode = G.Mode and G.Mode() or 1
+  return state
 end
 
 -- One physical pixel in the frame's units (as Gamepad Companion's strip: 768 / height).
@@ -229,6 +249,8 @@ end
 
 local function Draw()
   if not frame then return end
+  -- (Gamepad Companion's word: the fields changed, its line redraws next frame)
+  if type(R.Changed) == "function" then R.Changed() end
   if not On() then
     frame:Hide()
     return
@@ -241,6 +263,9 @@ local function Draw()
   end
   frame:Show()
 end
+
+-- Gamepad Companion calls it when its line starts or stops carrying the fields: the row at once.
+function R.Refresh() Draw() end
 
 local function Build()
   if frame then return end

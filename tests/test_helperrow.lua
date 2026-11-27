@@ -48,6 +48,18 @@ eq(err, "marker", "another row's marker")
 _, err = R.Decode({})
 eq(err, "length", "too short")
 
+-- WoW Helper reads the row: its data addon's word (1 or true), nothing else
+eq(R.HelperReads({ goblinRow = 1 }), true, "helper reads (1)")
+eq(R.HelperReads({ goblinRow = true }), true, "helper reads (true)")
+eq(R.HelperReads({ goblinRow = 2 }), false, "another version is not this row")
+eq(R.HelperReads({}), false, "no word")
+eq(R.HelperReads(nil), false, "no data addon")
+-- the game part (R.Fields, R.Refresh, the frame) is not loaded under lua5.1; the carrier's
+-- hooks (R.Changed, R.Carried) are nil until Gamepad Companion sets them
+eq(R.Fields, nil, "no game part here")
+eq(R.Changed, nil, "no carrier")
+eq(R.Carried, nil, "no carrier")
+
 -- WoW Helper's vectors: "seq event mode flags index id value : cells as r*4+g*2+b"
 local f = io.open(folder .. "/tests/fixtures/helperlink-goblin-vectors.txt", "r")
 if not f then
