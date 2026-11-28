@@ -312,6 +312,8 @@ function UI.Show(page, view, push, animate)
   page.view = view
   if not same then page.offset = view.offset or 0 end
   UI.Draw(page, animate or push)
+  -- (a new view: the pad's focus starts on it)
+  if UI.pad and not same then UI.pad:Rescope() end
 end
 
 function UI.Back(page)
@@ -320,6 +322,7 @@ function UI.Back(page)
     page.view = previous
     page.offset = previous.offset or 0
     UI.Draw(page, true)
+    if UI.pad then UI.pad:Rescope() end
   end
 end
 
@@ -958,6 +961,7 @@ function UI.Select(key)
     G.Scan(function() if current == key then UI.Refresh() end end)
   end
   UI.Show(page, VIEWS[key](page), nil, true)
+  if UI.pad then UI.pad:Rescope() end
 end
 
 local function ModeControl(parent)
@@ -1027,8 +1031,9 @@ local function Build()
   end)
   table.insert(UISpecialFrames, "TenMinuteGoblinFrame")
   S.RegisterWindow(window)
-  if UI.AttachPad then UI.AttachPad(window, pages, tabs) end
   window:Hide()
+  -- (after the Hide: attached while shown, it would take the pad and hand it back)
+  if UI.AttachPad then UI.AttachPad(window, pages, tabs) end
   G.OnChange(function(what)
     if what.mode and pages.today.mode then pages.today.mode:Select(G.Mode()) end
     if what.prices and window:IsShown() and (current == "deals" or current == "vendor" or current == "today") then

@@ -63,28 +63,27 @@ function UI.AttachPad(window, pages, tabs)
     end
   end
 
-  -- L2 / R2 on the page shown: the profession, the period, else the list's
+  -- L2 / R2 on the page shown: the profession, the period (two or more of
+  -- them), else the list's sections or pages
   local function Buttons(page, key)
     if #page.stack > 0 then return nil end
-    if key == "money" then return page.periods.buttons, page.periods.index end
-    if key == "ledger" then
-      local shown, index = {}, nil
-      for _, b in ipairs(page.extras or {}) do
-        if b:IsShown() then
-          shown[#shown + 1] = b
-          if b.selected then index = #shown end
-        end
+    local shown, index = {}, nil
+    local list = key == "money" and page.periods and page.periods.buttons or key == "ledger" and page.extras or {}
+    for _, b in ipairs(list) do
+      if b:IsShown() then
+        shown[#shown + 1] = b
+        if b.selected then index = #shown end
       end
-      return shown, index
     end
-    return nil
+    if #shown < 2 then return nil end
+    return shown, index
   end
 
   local function HasGroups()
     local page, key = UI.Current()
     if not page then return false end
     local buttons = Buttons(page, key)
-    if buttons then return #buttons > 1 end
+    if buttons then return true end
     return (L.PadGroups(Models(page), ROWS))
   end
 
@@ -93,7 +92,6 @@ function UI.AttachPad(window, pages, tabs)
     if not page then return false end
     local buttons, index = Buttons(page, key)
     if buttons then
-      if #buttons < 2 then return false end
       local b = buttons[((index or 1) - 1 + dir) % #buttons + 1]
       b:Click()
       return true
@@ -158,7 +156,7 @@ function UI.AttachPad(window, pages, tabs)
     hasGroups = HasGroups,
     back = Back,
     first = First,
-    footer = { window, "BOTTOMLEFT", S.INSET.left + 6, 1 },
+    footer = { window, "BOTTOMLEFT", S.INSET.left + 6, 4 },
     words = Words,
     onActive = function(on) if window.version then window.version:SetShown(not on) end end,
   })

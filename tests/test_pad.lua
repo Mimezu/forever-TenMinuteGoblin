@@ -56,8 +56,13 @@ local today = Page("today", "LrrrLrrrrrrrrrLrr")
 local deals = Page("deals", "rrrrrrrrrrrrrrrrrrrr")
 local money = Page("money", "rr")
 money.periods = { buttons = {}, index = 1 }
-for i = 1, 4 do money.periods.buttons[i] = Frame(money); money.periods.buttons[i].onClick = function() money.periods.index = i end end
-UI.Draw(today); UI.Draw(deals); UI.Draw(money)
+local function Pick(buttons, i) for j, b in ipairs(buttons) do b.selected = j == i end end
+for i = 1, 4 do money.periods.buttons[i] = Frame(money); money.periods.buttons[i].onClick = function() Pick(money.periods.buttons, i) end end
+Pick(money.periods.buttons, 1)
+local ledger = Page("ledger", "rrrrrrrrrrrrrr")
+ledger.extras = { Frame(ledger) }
+UI.PAGES[#UI.PAGES + 1] = { key = "ledger" }
+UI.Draw(today); UI.Draw(deals); UI.Draw(money); UI.Draw(ledger)
 
 local opts
 local pad = { focus = nil }
@@ -110,7 +115,17 @@ eq(opts.first(), deals.rows[3], "the row's place kept")
 current = "money"
 eq(opts.hasGroups(), true, "Money has periods")
 opts.groups(-1)
-eq(money.periods.index, 4, "the period wraps back")
+eq(money.periods.buttons[4].selected, true, "the period wraps back")
+eq(opts.words().PADTRIGGERS, "Groups", "Money: the periods are its groups")
+
+-- Ledger with one profession: its long list pages
+current = "ledger"
+pad:Set(ledger.rows[1])
+eq(opts.hasGroups(), true, "one profession, a long list: pages")
+eq(opts.words().PADTRIGGERS, "Pages", "the word: Pages")
+opts.groups(1)
+eq(ledger.offset, 5, "a page down the recipes")
+eq(ledger.extras[1].clicks, nil, "the one profession is not clicked")
 
 -- B: a sub-list goes up, the top closes
 today.stack = { {} }
@@ -119,7 +134,7 @@ eq(opts.back(), true, "B in a sub-list: up")
 eq(opts.back(), false, "B at the top: close")
 
 -- L1 / R1 wrap
-current = "today"; opts.tabs(-1); eq(current, "money", "L1 wraps to the last tab")
+current = "today"; opts.tabs(-1); eq(current, "ledger", "L1 wraps to the last tab")
 
 -- onActive: the version text steps aside
 opts.onActive(true); eq(window.version.shown, false, "legend on: version hidden")
