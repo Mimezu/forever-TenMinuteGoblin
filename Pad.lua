@@ -99,8 +99,8 @@ function UI.AttachPad(window, pages, tabs)
     local row = RowOf(pad.focus, page)
     local from = row and (page.offset + row.slot) or ((page.offset or 0) + 1)
     local offset, t = L.PadGroup(Models(page), page.offset or 0, ROWS, from, dir)
-    -- (nothing that way: the focus stays)
-    if not offset then pending = pad.focus; return true end
+    -- (nothing that way: false, the focus stays where it is)
+    if not offset then return false end
     page.offset = offset
     UI.Draw(page)
     pending = page.rows[t - offset]

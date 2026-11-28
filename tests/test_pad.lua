@@ -102,6 +102,9 @@ eq(today.offset, 4, "the next section at the top")
 eq(opts.first(), today.rows[2], "the focus on its first row")
 eq(opts.words().PADTRIGGERS, "Groups", "the word: Groups")
 eq(opts.words().PAD3, "Done", "X: Done")
+pad:Set(today.rows[2]); today.offset = 0; UI.Draw(today)
+eq(opts.groups(-1), false, "L2 from the first group: false, nothing stepped")
+eq(today.offset, 0, "the list stays")
 
 -- Deals: pages
 current = "deals"
