@@ -2008,4 +2008,81 @@ function L.Page(list, page, size)
   return rows, page, pages
 end
 
+---------------------------------------------------------------------------
+-- The pad on a list of models drawn in `rows` frames from `offset` (the
+-- window's 9-row list). A section with no click is a label: never focused.
+-- Each returns the new offset and the model index to focus, or nil (nothing
+-- that way).
+---------------------------------------------------------------------------
+local function PadFocusable(m) return m ~= nil and not (m.section and not m.onClick) end
+L.PadFocusable = PadFocusable
+
+local function PadClamp(offset, total, rows)
+  return math.max(0, math.min(offset, math.max(0, total - rows)))
+end
+
+-- The d-pad up (-1) / down (1) from model `from`: the next focusable model,
+-- the list scrolled just enough to show it (and its label, going up).
+function L.PadStep(models, offset, rows, from, dir)
+  local t = from + dir
+  while models[t] and not PadFocusable(models[t]) do t = t + dir end
+  if not models[t] then return nil end
+  local newOffset = offset
+  if t <= offset then
+    newOffset = t - 1
+    if t > 1 and not PadFocusable(models[t - 1]) then newOffset = t - 2 end
+  elseif t > offset + rows then
+    newOffset = t - rows
+  end
+  return PadClamp(newOffset, #models, rows), t
+end
+
+local function Sections(models)
+  local out = {}
+  for i, m in ipairs(models) do if m.section then out[#out + 1] = i end end
+  return out
+end
+
+-- L2 / R2: the next / previous section, at the top, focus on its first
+-- focusable row (back: the head of this group first, then the one before).
+-- A list without sections steps a page of `rows`.
+function L.PadGroup(models, offset, rows, from, dir)
+  local total = #models
+  local sections = Sections(models)
+  if #sections == 0 then
+    if total <= rows then return nil end
+    local newOffset = PadClamp(offset + dir * rows, total, rows)
+    local f = math.max(1, math.min(total, from + dir * rows))
+    f = math.max(newOffset + 1, math.min(newOffset + rows, f))
+    if newOffset == offset and f == from then return nil end
+    return newOffset, f
+  end
+  local target
+  if dir > 0 then
+    for _, s in ipairs(sections) do if s > from then target = s break end end
+  else
+    for _, s in ipairs(sections) do if s <= from then target = s end end
+    if target then
+      local head = target
+      while models[head] and not PadFocusable(models[head]) do head = head + 1 end
+      if from <= head then
+        local previous
+        for _, s in ipairs(sections) do if s < target then previous = s end end
+        target = previous
+      end
+    end
+  end
+  if not target then return nil end
+  local f = target
+  while models[f] and not PadFocusable(models[f]) do f = f + 1 end
+  if not models[f] then return nil end
+  return PadClamp(target - 1, total, rows), f
+end
+
+-- Whether L2 / R2 do anything on this list, and their word
+function L.PadGroups(models, rows)
+  if #Sections(models) > 0 then return true, "Groups" end
+  return #models > rows, "Pages"
+end
+
 return L

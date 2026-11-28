@@ -2,13 +2,14 @@
 ## Title: Ten Minute Goblin
 ## Notes: Deals, vendor flips, the Smith Ledger and a sell word on every item
 ## Author: Mimezu
-## Version: 0.5.3
+## Version: 0.6.0
 ## Dependencies: Auctionator
 ## OptionalDeps: TenMinuteGoblinData, TradeSkillMaster, ForeverNames
 ## SavedVariables: TenMinuteGoblinDB
 ## IconTexture: Interface\Icons\INV_Misc_Coin_01
 ## Category: Mimezu's Suite
 
+MimezuPad.lua
 Logic.lua
 MoneyLog.lua
 Capture.lua
@@ -16,4 +17,5 @@ Prices.lua
 Skin.lua
 Core.lua
 UI.lua
+Pad.lua
 HelperRow.lua

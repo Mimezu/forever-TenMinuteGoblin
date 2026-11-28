@@ -19,6 +19,9 @@ local PAGES = {
 }
 
 local window, content, tabs, pages, current
+UI.ROWS, UI.PAGES = ROWS, PAGES
+-- the page shown and its key (for the pad)
+function UI.Current() return current and pages and pages[current], current end
 local function Now() return time() end
 
 ---------------------------------------------------------------------------
@@ -52,6 +55,7 @@ end
 
 local function NewRow(parent, index)
   local row = CreateFrame("Button", nil, parent, "BackdropTemplate")
+  row.slot = index
   row:SetSize(W - 20, ROW_H - 2)
   row:SetPoint("TOPLEFT", 10, -(HEADER + 6 + (index - 1) * ROW_H))
   local fill = S.Surface(row, "BACKGROUND", -2, 0.9)
@@ -129,14 +133,21 @@ local function NewRow(parent, index)
     if page and page.rows and self.model then
       if self == page.rows[#page.rows] then UI.Scroll(page, 1) elseif self == page.rows[1] then UI.Scroll(page, -1) end
     end
+    self:ShowTip()
+  end)
+  row:SetScript("OnLeave", function() GameTooltip:Hide() end)
+
+  -- the row's tooltip (the mouse's, and the pad's focus)
+  function row:ShowTip()
     local m = self.model
     if not (m and (m.tip or (m.name and self.name:IsTruncated()))) then return end
     GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
     GameTooltip:SetText(m.name or "", 1, 0.82, 0)
     if m.tip then GameTooltip:AddLine(m.tip, 1, 1, 1, true) end
     GameTooltip:Show()
-  end)
-  row:SetScript("OnLeave", function() GameTooltip:Hide() end)
+  end
+  -- the pad's X: the row's Done
+  row.padDone = function() row.done:Click() end
 
   function row:Set(m)
     self.model = m
@@ -160,6 +171,9 @@ local function NewRow(parent, index)
     self.dot:SetShown(riskColor ~= nil)
     if riskColor then self.dot:SetColorTexture(riskColor[1], riskColor[2], riskColor[3], 0.9) end
     local calls = m.call ~= nil and not m.done
+    -- the pad: a label is never focused; X is Done on a call
+    self.padSkip = (m.section and not m.onClick) or nil
+    self.padX = calls and self.padDone or nil
     self.done:SetShown(calls); self.later:SetShown(calls); self.pass:SetShown(calls)
     self.keep:SetShown(calls and m.keepable ~= nil)
     self.again:SetShown(m.again ~= nil)
@@ -353,6 +367,7 @@ function UI.Draw(page, animate)
   end
   for _, extra in ipairs(page.extras or {}) do extra:SetShown(#page.stack == 0) end
   if animate then S.FadeIn(page, 0.1) end
+  if UI.pad then UI.pad:Refresh() end
 end
 
 ---------------------------------------------------------------------------
@@ -961,7 +976,7 @@ local function Build()
   window:SetToplevel(true)
   local inset = S.INSET
   window:SetSize(W + inset.left + inset.right, H + inset.top + inset.bottom)
-  S.Chrome(window, "Ten Minute Goblin")
+  window.chrome = S.Chrome(window, "Ten Minute Goblin")
   content = CreateFrame("Frame", nil, window)
   content:SetPoint("TOPLEFT", inset.left, -inset.top)
   content:SetSize(W, H)
@@ -1012,6 +1027,7 @@ local function Build()
   end)
   table.insert(UISpecialFrames, "TenMinuteGoblinFrame")
   S.RegisterWindow(window)
+  if UI.AttachPad then UI.AttachPad(window, pages, tabs) end
   window:Hide()
   G.OnChange(function(what)
     if what.mode and pages.today.mode then pages.today.mode:Select(G.Mode()) end

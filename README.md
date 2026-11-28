@@ -43,4 +43,5 @@ Never automates buying, posting or cancelling.
 lua5.1 tests\test_logic.lua .
 lua5.1 tests\test_money.lua .
 lua5.1 tests\test_prices.lua .
+lua5.1 tests\test_pad.lua .
 ```

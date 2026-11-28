@@ -1,6 +1,6 @@
-# Pad navigation (plan)
+# Pad navigation
 
-The contract is `PAD-NAV.md` (MimezuPad). One window is attached: **TenMinuteGoblinFrame**. Nothing else is.
+The contract is `PAD-NAV.md` (MimezuPad). One window is attached: **TenMinuteGoblinFrame** (`Pad.lua`). Nothing else is.
 
 ## The window (Today, Deals, Vendor, Ledger, Money)
 
@@ -16,12 +16,12 @@ The contract is `PAD-NAV.md` (MimezuPad). One window is attached: **TenMinuteGob
 
 - First control: the first row (Today's Mode segments sit higher, top right, and would win the top-left rule).
 - Out of the ring (`padSkip`): the side tabs (L1 / R1), the close button (B), the scroll thumb, section rows with no click (Do now, Holding, In, Out: labels).
-- The focused row shows its tooltip (exact prices, odds) through a row function, not `OnEnter`: `OnEnter` also scrolls at the list's edge, which the mouse keeps.
-- Legend: the window's bottom strip, where the version text is (hidden while the legend shows). Words: Pick, Back, Done, Groups.
+- The focused control shows its tooltip (`padTip`; a row its exact prices and odds through `row:ShowTip()`, never `OnEnter`, which also scrolls at the list's edge for the mouse).
+- Legend: the window's bottom strip, where the version text is (hidden while the legend shows). Words: Pick, Back, Done, Tabs, Groups (Pages on a list without sections).
 
 ## Not attached (and why)
 
-- **Briefing toast** (after login, one Open button): attaching it would take the pad at login. It closes when the window opens (`UI.Open` hides it: new, one line).
+- **Briefing toast** (after login, one Open button): attaching it would take the pad at login. Left as it is.
 - **Call tracker**, **minimap button**, **helper row**: HUD, mouse only, already kept out of SmartNavigation.
 - **"Goblin" button on the AuctionHouseFrame**, and every Blizzard / Auctionator frame (AH, mail, vendor): never written, never focused, never clicked by us. Merchant badges stay as they are.
 
@@ -31,8 +31,8 @@ The contract is `PAD-NAV.md` (MimezuPad). One window is attached: **TenMinuteGob
 - Buying (`PlaceBid`, commodity purchase) and posting (`PostItem`, `PostCommodity`) need a hardware event and stay the player's, in Auctionator's / Blizzard's frames. TMG only hooks them (`hooksecurefunc`, read-only), as now.
 - Flow: A searches, B closes the window, the pad goes back to the AH (Forever's own pad UI), buy there, reopen from Halo. Risk: the window holding the pad while the AH is behind it.
 
-## Library needs
+## Library hooks used (v2)
 
-1. A d-pad hook before the spatial pick: control hook `padEdge = fn(dir) -> true` (handled, focus stays). For the virtual list's edge rows.
-2. `first = fn() -> control` (window option): the control `Rescope` starts on.
-3. `onActive = fn(on)`: the legend shown / hidden, so the version text can step aside.
+- `padEdge` on each row and its small buttons (up / down through the whole list, scrolling it); `first` (the first row, or the L2 / R2 target); `onActive` (the version text); `padTip` on the window; `padX` on call rows; `padSkip` on labels, tabs, close, the scroll thumb.
+- The window is built on first open, not at load; it is attached then, before it shows.
+- Pure logic in `Logic.lua` (`L.PadStep`, `L.PadGroup`, `L.PadGroups`), tested in `tests/test_logic.lua`; `tests/test_pad.lua` runs `Pad.lua` on stand-in frames.

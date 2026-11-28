@@ -945,4 +945,44 @@ eq(minutesLeft, 7, "plan minutes left"); eq(gainLeft, 16000, "plan gain left"); 
 eq(L.AdviceRows(realish).v1.act, "visit", "advice rows by call id"); eq(L.AdviceRows(realish)["sell:10"], nil, "rows with ids keep their ids")
 eq(next(L.AdviceRows(nil)), nil, "no advice, no rows")
 
+-- The pad on the 9-row list --------------------------------------------------
+local function click() end
+local function list(spec)
+  -- "L" a label section, "S" a section with a click, "r" a row
+  local out = {}
+  for c in spec:gmatch(".") do
+    out[#out + 1] = c == "L" and { section = true } or c == "S" and { section = true, onClick = click } or {}
+  end
+  return out
+end
+local o, t
+local twelve = list("Lrrrrrrrrrrr")
+o, t = L.PadStep(twelve, 0, 9, 5, 1); eq(o, 0, "step down inside: no scroll"); eq(t, 6, "step down inside: next row")
+o, t = L.PadStep(twelve, 0, 9, 9, 1); eq(o, 1, "step down at the edge: scroll one"); eq(t, 10, "step down at the edge: row 10")
+o, t = L.PadStep(twelve, 3, 9, 12, 1); eq(o, nil, "step down past the end: nothing")
+o, t = L.PadStep(twelve, 0, 9, 2, -1); eq(o, nil, "step up over the top label: nothing")
+o, t = L.PadStep(twelve, 3, 9, 4, -1); eq(t, 3, "step up at the edge: row 3"); eq(o, 2, "step up at the edge: scroll one")
+o, t = L.PadStep(list("rrrrrrrrrrLrr"), 4, 9, 12, -1); eq(t, 10, "step up over a label"); eq(o, 4, "no scroll needed")
+o, t = L.PadStep(list("rrrrLrrrrrrrr"), 6, 9, 7, -1); eq(t, 6, "up to a row under a label"); eq(o, 4, "its label shown too")
+o, t = L.PadStep(list("rS"), 0, 9, 1, 1); eq(t, 2, "a section with a click is focused")
+
+local today = list("LrrrLrrSrrLrrrrr")
+o, t = L.PadGroup(today, 0, 9, 2, 1); eq(t, 6, "next group: its first row"); eq(o, 4, "next group at the top")
+o, t = L.PadGroup(today, 4, 9, 6, 1); eq(t, 8, "next group: a clickable section itself"); eq(o, 7, "the clickable section at the top")
+o, t = L.PadGroup(today, 7, 9, 13, -1); eq(t, 12, "back from inside: the group's head"); eq(o, 7, "the head shown")
+o, t = L.PadGroup(today, 7, 9, 12, -1); eq(t, 8, "back at a head: the previous group"); eq(o, 7, "the previous group at the top")
+o, t = L.PadGroup(today, 4, 9, 6, -1); eq(t, 2, "back over a label: the first group"); eq(o, 0, "back: the top")
+o, t = L.PadGroup(today, 0, 9, 2, -1); eq(o, nil, "back from the first group: nothing")
+o, t = L.PadGroup(today, 7, 9, 14, 1); eq(o, nil, "next from the last group: nothing")
+local deals = list("rrrrrrrrrrrrrrrrrrrr")
+o, t = L.PadGroup(deals, 0, 9, 3, 1); eq(o, 9, "page down"); eq(t, 12, "page down keeps the row's place")
+o, t = L.PadGroup(deals, 9, 9, 12, 1); eq(o, 11, "page down at the end"); eq(t, 20, "the last row")
+o, t = L.PadGroup(deals, 11, 9, 20, 1); eq(o, nil, "page down at the bottom: nothing")
+o, t = L.PadGroup(deals, 11, 9, 14, -1); eq(o, 2, "page up"); eq(t, 5, "page up keeps the row's place")
+o, t = L.PadGroup(list("rrr"), 0, 9, 1, 1); eq(o, nil, "a short list has no pages")
+local on, word = L.PadGroups(today, 9); eq(on, true, "sections: groups"); eq(word, "Groups", "sections: the word")
+on, word = L.PadGroups(deals, 9); eq(on, true, "a long list: pages"); eq(word, "Pages", "a long list: the word")
+on = L.PadGroups(list("rrr"), 9); eq(on, false, "a short list: no L2 / R2")
+eq(L.PadFocusable({ section = true }), false, "a label is never focused")
+
 if fails == 0 then print("ok") else print(fails .. " failures"); os.exit(1) end
