@@ -16,6 +16,7 @@ local PAGES = {
   { key = "vendor", name = "Vendor", icon = ICONS .. "INV_Misc_Coin_17" },
   { key = "ledger", name = "Ledger", icon = ICONS .. "Trade_BlackSmithing" },
   { key = "money", name = "Money", icon = ICONS .. "INV_Misc_Coin_02" },
+  { key = "crates", name = "Crates", icon = ICONS .. "INV_Crate_01" },
 }
 
 local window, content, tabs, pages, current
@@ -958,7 +959,55 @@ end
 -- The window
 ---------------------------------------------------------------------------
 
-local VIEWS = { today = UI.TodayView, deals = UI.DealsView, vendor = UI.VendorView, ledger = UI.LedgerView, money = UI.MoneyView }
+---------------------------------------------------------------------------
+-- Crates: Waylaid Crates by cost per Merchant's Favor (the crate + its
+-- cheapest bundle, today's prices), cheapest first; a crate opens its bundles.
+---------------------------------------------------------------------------
+
+local function CrateName(row) return "Waylaid Crate: " .. row.name end
+
+local function BundleModel(row, b)
+  local per = row.crate and b.cost and (row.crate + b.cost) / row.favor or nil
+  return {
+    icon = ItemIcon(b.id), name = b.qty .. " " .. b.name,
+    sub = b.unit and ("Each " .. L.Money(b.unit) .. (b.old and "  \194\183  old price" or "")) or "No price",
+    a = b.cost and L.MoneyColor(b.cost) or nil, aLabel = "Bundle",
+    b = per and L.MoneyColor(per) or nil, bLabel = "Per favor",
+    onClick = function() G.SearchAll({ CrateName(row), b.name }) end,
+    tip = row.crate and ("Crate " .. L.Money(row.crate) .. " + bundle " .. L.Money(b.cost) .. "\n" .. row.favor .. " favor") or "No crate listed",
+  }
+end
+
+local function CrateModel(page, row)
+  local best = row.best
+  local sub
+  if not row.crate then sub = "No crate listed"
+  elseif not best then sub = "No bundle price"
+  else sub = best.qty .. " " .. best.name .. "  \194\183  crate " .. L.RoundMoney(row.crate) .. (row.old and "  \194\183  old price" or "") end
+  return {
+    icon = ItemIcon(row.id, ICONS .. "INV_Crate_01"), name = row.name, sub = sub,
+    word = row.favor .. " favor", wordColor = S.DIM,
+    a = row.total and L.MoneyColor(row.total) or nil, aLabel = "Cost",
+    b = row.per and L.MoneyColor(row.per) or nil, bLabel = "Per favor",
+    onClick = function()
+      local list = {}
+      for _, b in ipairs(row.bundles) do table.insert(list, BundleModel(row, b)) end
+      UI.Show(page, { title = row.name, rows = list, right = row.favor .. " favor" }, true)
+      if G.AHOpen() and best then G.SearchAll({ CrateName(row), best.name }) end
+    end,
+    tip = row.total and ("Crate " .. L.Money(row.crate) .. "\n" .. best.qty .. " " .. best.name .. " " .. L.Money(best.cost)
+      .. "\n" .. L.Money(row.total) .. " for " .. row.favor .. " favor") or nil,
+  }
+end
+
+function UI.CratesView(page)
+  local rows = {}
+  for _, row in ipairs(G.CrateRows()) do table.insert(rows, CrateModel(page, row)) end
+  local empty, action = ScanEmpty("No crate prices")
+  return { title = "Crates", rows = rows, right = P.SourceText(), empty = empty, action = action }
+end
+
+local VIEWS = { today = UI.TodayView, deals = UI.DealsView, vendor = UI.VendorView, ledger = UI.LedgerView, money = UI.MoneyView, crates = UI.CratesView }
 
 function UI.Refresh()
   if not (window and window:IsShown() and current) then return end

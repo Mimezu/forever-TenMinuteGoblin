@@ -356,6 +356,49 @@ function G.TrackCraft(recipe)
   return true
 end
 
+-- Several exact searches at once (a crate and its bundle).
+function G.SearchAll(names)
+  if not AHOpen() then
+    Print("Open the auction house")
+    return false
+  end
+  local api = Auctionator and Auctionator.API and Auctionator.API.v1
+  if not (api and api.MultiSearchExact) then return false end
+  return pcall(api.MultiSearchExact, P.ID, names)
+end
+
+-- Waylaid Crates by cost per favor (Crates.lua) on today's prices: an item's
+-- minimum from today's scan, else its usual (marked old).
+local function CratePrice(itemID)
+  local key = P.Key(itemID)
+  if not key then return nil end
+  local now = P.Now(key)
+  if now then return now, true end
+  local usual = P.Usual(key)
+  if usual then return usual, false end
+end
+
+-- The crate's own tooltip, when the game has it: its bundle lines (colour
+-- codes off, one line each). Read once per session.
+local crateTips = {}
+local function CrateTooltip(itemID)
+  if crateTips[itemID] then return crateTips[itemID] end
+  if not (C_TooltipInfo and C_TooltipInfo.GetItemByID) then return nil end
+  local ok, info = pcall(C_TooltipInfo.GetItemByID, itemID)
+  if not ok or type(info) ~= "table" or type(info.lines) ~= "table" then return nil end
+  local lines = {}
+  for _, l in ipairs(info.lines) do
+    local text = type(l.leftText) == "string" and l.leftText:gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|r", "") or ""
+    for part in (text .. "\n"):gmatch("(.-)\n") do table.insert(lines, part) end
+  end
+  crateTips[itemID] = G.Crates.FromTooltip(lines)
+  return crateTips[itemID]
+end
+
+function G.CrateRows()
+  return G.Crates.Rank(CratePrice, CrateTooltip)
+end
+
 function G.StartScan()
   if not AHOpen() then
     Print("Open the auction house")
