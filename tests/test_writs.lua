@@ -25,16 +25,20 @@ for _, w in ipairs(W.LIST) do
   if w.name == "Wicked Mithril Blade" then blade = w end
 end
 eq(shot.qty, 200, "Crafted Solid Shot x 200"); eq(shot.npc, "Kixxle", "its hand-in")
-eq(blade.item, 7943, "the item to deliver"); eq(blade.zone, nil, "an unknown hand-in is nil"); eq(W.Quest(blade.writ), 94276, "its daily quest")
+eq(blade.item, 7943, "the item to deliver"); eq(blade.zone, "Swamp of Sorrows", "its hand-in"); eq(W.Quest(blade.writ), 94276, "its daily quest")
 
 -- Prices: Wicked Mithril Blade's writ 2s 49c, the blade 1g 20s; the expert pouch 36s
 local prices = { [264076] = { 249, true }, [7943] = { 12000, true }, [264037] = { 1000, true }, [8069] = { 3, false } }
 local function price(id) local p = prices[id]; if p then return p[1], p[2] end end
 local row = W.Price(blade, price)
-eq(row.rep, 125, "expert 125"); eq(row.net, 249 + 12000 - 3600, "writ + item - pouch"); eq(row.per, (249 + 12000 - 3600) / 125, "per reputation")
+eq(row.rep, 125, "expert 125"); eq(row.net, 249 + 12000 - 5000, "writ + item - pouch (the lowest reported, 50s)"); eq(row.per, (249 + 12000 - 5000) / 125, "per reputation")
+eq(blade.npc, "Mukomonji", "a hand-in filled from WaylaidCost"); eq(W.Quest(264011), 94004, "the one quest off the pattern")
+local unknown = 0
+for _, w in ipairs(W.LIST) do if not w.zone then unknown = unknown + 1 end end
+eq(unknown, 4, "four hand-ins still unknown")
 eq(row.old, false, "today's prices")
 local s = W.Price(shot, price)
-eq(s.itemCost, 600, "200 shots at 3c"); eq(s.net, 1000 + 600 - 1200, "journeyman pouch 12s"); eq(s.old, true, "an old price says so")
+eq(s.itemCost, 600, "200 shots at 3c"); eq(s.net, 1000 + 600 - 2196, "journeyman pouch 21s 96c"); eq(s.old, true, "an old price says so")
 
 -- Rank: cheapest per reputation first; unpriced next; done today last
 local ranked = W.Rank(price)

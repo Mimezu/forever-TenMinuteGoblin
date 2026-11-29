@@ -69,11 +69,16 @@ end
 -- One crate against today's prices. price(item) -> copper per unit (nil:
 -- no price), and whether it is today's (false: only the usual). bundles
 -- overrides the list's (the tooltip's). Returns { id, name, favor, crate,
--- bundles = { { qty, id, name, unit, cost } cheapest first }, best, total,
--- per, old } - total / per nil when the crate or every bundle has no price.
+-- bundles = { { qty, id, name, unit, cost } cheapest first }, best, coin,
+-- total, per, old } - total (crate + bundle - the hand-in's coin) / per nil
+-- when the crate or every bundle has no price.
+-- The hand-in pays coin too: 50c per favor (2s 50c for 5 favor .. 20s for
+-- 40; the hand-in quests' money, as WaylaidCost lists them, 2026-11-29).
+C.COIN_PER_FAVOR = 50
+
 function C.Price(crate, price, bundles)
   local id, name, favor = crate[1], crate[2], crate[3]
-  local row = { id = id, name = name, favor = favor, bundles = {} }
+  local row = { id = id, name = name, favor = favor, bundles = {}, coin = favor * C.COIN_PER_FAVOR }
   local cp, cfresh = price(id)
   row.crate = cp
   row.old = cp ~= nil and cfresh == false
@@ -91,7 +96,7 @@ function C.Price(crate, price, bundles)
   if best and best.cost then
     row.best = best
     if cp then
-      row.total = cp + best.cost
+      row.total = cp + best.cost - row.coin
       row.per = row.total / favor
       row.old = row.old or best.old
     end

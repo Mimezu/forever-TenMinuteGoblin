@@ -974,7 +974,7 @@ end
 local function CrateName(row) return "Waylaid Crate: " .. row.name end
 
 local function BundleModel(row, b)
-  local per = row.crate and b.cost and (row.crate + b.cost) / row.favor or nil
+  local per = row.crate and b.cost and (row.crate + b.cost - row.coin) / row.favor or nil
   return {
     icon = ItemIcon(b.id), name = b.qty .. " " .. b.name,
     sub = b.unit and ("Each " .. L.Money(b.unit) .. (b.old and "  \194\183  old price" or "")) or "No price",
@@ -1001,7 +1001,7 @@ local function CrateModel(page, row)
       if G.AHOpen() and best then G.SearchAll({ CrateName(row), best.name }) end
     end,
     tip = row.total and ("Crate " .. L.Money(row.crate) .. "\n" .. best.qty .. " " .. best.name .. " " .. L.Money(best.cost)
-      .. "\n" .. L.Money(row.total) .. " for " .. row.favor .. " favor") or nil,
+      .. "\nHand-in -" .. L.Money(row.coin) .. "\n" .. L.Money(row.total) .. " for " .. row.favor .. " favor") or nil,
   }
 end
 
@@ -1041,7 +1041,7 @@ local function WritModel(w)
   elseif not w.unit then sub = item .. "  \194\183  no item listed"
   else sub = item .. "  \194\183  " .. where .. (w.old and "  \194\183  old price" or "") end
   local tip = "Writ " .. L.Money(w.writPrice) .. "\n" .. item .. " " .. L.Money(w.itemCost)
-    .. "\nPouch ~" .. L.Money(w.pouch) .. "\n" .. (w.net and (L.Money(w.net) .. " for " .. w.rep .. " rep") or "")
+    .. "\nPouch -" .. L.Money(w.pouch) .. " (up to " .. L.Money(G.Writs.POUCH_MAX[w.tier]) .. ")\n" .. (w.net and (L.Money(w.net) .. " for " .. w.rep .. " rep") or "")
     .. "\n" .. G.Writs.PROF[w.prof] .. "  \194\183  " .. where
   return {
     icon = ItemIcon(w.item, ICONS .. "INV_Misc_Note_01"), name = item, sub = sub,
@@ -1066,7 +1066,17 @@ function UI.WritsView(page)
       tip = "Forged Delivery Receipt: 15 favor + an empty crate\n15 x " .. L.Money(crate.per) .. " + " .. L.Money(cheapest),
     })
   end
-  for _, w in ipairs(G.WritRows()) do table.insert(rows, WritModel(w)) end
+  -- the writs you can buy today; the rest (no writ or item on the house) in
+  -- one line that opens them
+  local off = {}
+  for _, w in ipairs(G.WritRows()) do
+    if w.per or w.done then table.insert(rows, WritModel(w)) else table.insert(off, WritModel(w)) end
+  end
+  if #off > 0 then
+    table.insert(rows, Section("Not on the AH", #off, function()
+      UI.Show(page, { title = "Not on the AH", rows = off }, true)
+    end))
+  end
   local empty, action = ScanEmpty("No writ prices")
   return { title = "Writs", rows = rows, right = P.SourceText(), empty = empty, action = action,
     rebuild = function() return UI.WritsView(page) end }

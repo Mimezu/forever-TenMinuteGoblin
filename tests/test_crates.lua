@@ -26,7 +26,8 @@ local prices = { [248709] = { 2008, true }, [3860] = { 3000, true }, [3859] = { 
 local function price(id) local p = prices[id]; if p then return p[1], p[2] end end
 local row = C.Price(C.BY_ID[248709], price)
 eq(row.best.name, "Gold Bar", "cheapest bundle: 10 Gold Bar at 40s = 4g"); eq(row.best.cost, 40000, "bundle cost")
-eq(row.total, 42008, "crate + bundle"); eq(row.per, 42008 / 30, "per favor"); eq(row.old, true, "an old price says so")
+eq(row.coin, 1500, "the hand-in pays 15s for 30 favor")
+eq(row.total, 42008 - 1500, "crate + bundle - coin"); eq(row.per, (42008 - 1500) / 30, "per favor"); eq(row.old, true, "an old price says so")
 eq(row.bundles[2].name, "Mithril Bar", "then 20 Mithril Bar 6g"); eq(row.bundles[3].name, "Steel Bar", "then 15 Steel Bar 7g 50s")
 
 -- no crate price: no total, but the bundles still rank
@@ -37,7 +38,7 @@ eq(noCrate.bundles[2].cost, nil, "an unpriced bundle last")
 -- Rank: cheapest per favor first, unpriced at the end
 prices[248703] = { 1088, true }; prices[2840] = { 25, true }        -- Apprentice Ingots + 20 Copper Bar = 15s 88c / 10
 local ranked = C.Rank(price)
-eq(ranked[1].name, "Apprentice Ingots", "cheapest per favor first"); eq(ranked[1].per, (1088 + 500) / 10, "its per favor")
+eq(ranked[1].name, "Apprentice Ingots", "cheapest per favor first"); eq(ranked[1].per, (1088 + 500 - 500) / 10, "its per favor")
 eq(ranked[2].name, "Expert Ingots", "then the next")
 eq(ranked[3].per, nil, "then the unpriced"); eq(#ranked, 30, "every crate listed")
 
@@ -48,6 +49,25 @@ eq(C.FromTooltip({ "- 3 Mystery Thing" }), nil, "an unknown material: keep the l
 eq(C.FromTooltip({ "Max Stack: 5" }), nil, "no bundle lines: keep the list")
 local over = C.Rank(price, function(id) if id == 248709 then return { { 1, 3860, "Mithril Bar" } } end end)
 for _, r in ipairs(over) do if r.id == 248709 then eq(r.best.cost, 3000, "the tooltip's bundles are used") end end
+
+-- Cross-check: WaylaidCost (Shakam) has the same crates, bundles and counts
+local ok = pcall(dofile, folder .. "/../WaylaidCost/Data.lua")
+if ok and WaylaidCostCrates then
+  local same = 0
+  for _, t in ipairs(WaylaidCostCrates) do
+    local c = C.BY_ID[t.itemID]
+    if c and #c[4] == #t.bundles then
+      local all = true
+      for i, b in ipairs(t.bundles) do
+        local found = false
+        for _, m in ipairs(c[4]) do if m[1] == b[1] and m[2] == b[3] then found = true end end
+        all = all and found
+      end
+      if all then same = same + 1 end
+    end
+  end
+  eq(same, 30, "WaylaidCost agrees on all 30 crates")
+end
 
 if fails > 0 then print(fails .. " failed"); os.exit(1) end
 print("ok")
