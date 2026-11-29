@@ -112,6 +112,7 @@ TenMinuteGoblinDB = {
       weeks = { [weekNumber] = { same keys } },                             -- older
     } },
     flips = { [itemID] = { bought, sold, buys, sales } },
+    ledgerFix = dayNumber,          -- 0.7.0 first ran: mail gold before this day may hold sales twice (Money shows "?")
   },
 }
 ```
@@ -123,7 +124,10 @@ repair flight training postage cod other`. A COD paid at the mailbox is `out:cod
 Exact figures: a sale's `in:ah` is the invoice's net (bid minus consignment; the bid is the sale
 price, a buyout being a bid at the buyout); its deposit refund is taken off `out:deposit` (newest
 days first), never income; `in:quest` is QUEST_TURNED_IN's money. An exact figure and its purse
-delta meet in either order (within 10 s): the delta is skipped, or, settled first, taken back out.
+delta meet in either order (within 10 s; mail money 120 s, a whole inbox opened at once trails): the
+delta is skipped, or, settled first, taken back out. Every take of a money mail is noted with what
+the mail was (a sale or a letter), and the purse delta is booked `in:ah` or `in:mail` by that note,
+never by the flag the last take left behind; a sale's invoice then replaces the figure with its net.
 An expiry moves the post's deposit from `out:deposit` to `out:depositlost` (nothing is spent twice).
 `money.flips` bought = buyer invoices and merchant purchases of items worth reselling; sold = seller
 invoices.
@@ -136,6 +140,8 @@ TenMinuteGoblinData = {
   rules = { cut, minGain, minLot, lotSize, minDays, minQty, maxSpread, maxAge, buyRatio,
             vendorRatio, flipMinGain, merchantMinGain, craftMinProfit, craftMargin,
             holdBelow, postAbove, fastCoverage, buyBelow, minConf,
+            flipMinConf,                                       -- a live buy-to-flip needs this much confidence
+                                                               -- (minConf is only the floor the analyser forecasts from); fallback 0.6
             deposit = { [2] = 0.05, [8] = 0.20, [24] = 0.60 },
             bigDeal = copper },                                 -- a row event (helper card) needs this gain
   -- deposit: share of the vendor price per unit by duration (measured 5% / 20% at 2 h / 8 h)
@@ -151,9 +157,11 @@ TenMinuteGoblinData = {
   -- it rises · conf 70%"); hold calls "Hold X · ~14s Thu"; item tooltip "Forecast ~14s by Thu
   -- (70%)". A held lot shows On track / Sell now (live >= target) / Below floor · sell (live <
   -- low) / Late (past by). Live scans make calls on the spot: a flip "live:buy:<id>" when the
-  -- live price <= target x rules.buyBelow (conf >= rules.minConf, the verdicts and budget hold),
-  -- a sell "live:sell:<id>" when a held item's live price reaches the target. Their outcomes
-  -- live in `calls` under those ids like any call.
+  -- live price <= target x rules.buyBelow and conf >= rules.flipMinConf, the item sells (speed
+  -- fast / ok), the target sits within 1.5x its anchor / level (wilder is noise) and the lot
+  -- spends at most a quarter of `budget`; a sell "live:sell:<id>" when a held item's live price
+  -- reaches the target. Their outcomes live in `calls` under those ids like any call. The item
+  -- tooltip says "weak" under flipMinConf and shows `fc.n` ("2 days") when the analyser sends it.
   -- Deals: an item the analyser calls dead, crashing, poison, tiny or without a sells word is
   -- never a live deal; nothing over `budget` per unit; slow sellers only under Unproven or
   -- at <= 25% of the budget; the analyser's buy calls list first. Hidden rows are counted.
@@ -199,7 +207,9 @@ Post calls may carry `floor` (never post
 under it). The live house re-derives every call whose item has a newer live minimum: a post is
 priced 1c under the live lowest (never under `floor`, else `items[id].floor`, else `fc.low`, else
 level x holdBelow; a live lowest above the analyser's price lifts it), its gain recomputed; a
-post under the floor becomes "Hold X · Low today" when he holds it, else hides; a buy hides when
+post under the floor becomes "Hold X · Low today" when he holds it, else hides; after 2 expiries of
+the item in 14 days (his own posts, every character) a post says "Expired twice", never asks above
+the live low, and becomes a vendor call when the vendor pays about what the house would net; a buy hides when
 live > its max (qty capped by the units under it when known); a vendor call hides when the house
 now pays more; craft calls show only when the Ledger's live verdict is Make or Skill-up (gain =
 live profit x qty). Re-priced rows carry a small "live" / age marker. Flip calls carry `sellAt` / `sellBy`, hold

@@ -30,6 +30,10 @@ L.Rules = {
   fastCoverage = 0.6,    -- seen on 60% of the window's days
   buyBelow = 0.8,        -- a live price under 80% of the forecast target: buy for the rise
   minConf = 0.6,         -- a forecast counts from 60% confidence
+  flipMinConf = 0.6,     -- a live buy-to-flip needs this much (the analyser's minConf is only its forecast floor)
+  flipMaxRise = 1.5,     -- a target over 1.5x the item's level is noise, never a live flip
+  flipShare = 0.25,      -- one live flip spends at most a quarter of the budget
+  maxExpiries = 2,       -- this many expiries of an item: never ask more than the live low; vendor when he pays as much
   skillCost = 200,       -- a skill-up craft may cost up to 2s after selling the product
 }
 
@@ -40,7 +44,7 @@ L.RULE_NAMES = { cut = "cut", minGain = "minGain", minLot = "minLot", lotSize = 
   minQty = "minQty", maxSpread = "maxSpread", maxAge = "maxAge", buyRatio = "discount", discount = "discount",
   vendorRatio = "merchantRatio", flipMinGain = "flipMinGain", merchantMinGain = "merchantMinGain",
   craftMinProfit = "craftMinProfit", craftMargin = "craftMargin", holdBelow = "holdBelow", postAbove = "postAbove",
-  fastCoverage = "fastCoverage", buyBelow = "buyBelow", minConf = "minConf" }
+  fastCoverage = "fastCoverage", buyBelow = "buyBelow", minConf = "minConf", flipMinConf = "flipMinConf" }
 function L.RulesFrom(given)
   local rules = {}
   for k, v in pairs(L.Rules) do rules[k] = v end
@@ -368,7 +372,8 @@ function L.Forecast(item)
   if type(fc) ~= "table" or type(fc.target) ~= "number" or fc.target <= 0 then return nil end
   local conf = tonumber(fc.conf)
   if conf and conf > 1 then conf = conf / 100 end
-  return { target = fc.target, days = tonumber(fc.days), by = fc.by, conf = conf, low = tonumber(fc.low), why = fc.why }
+  return { target = fc.target, days = tonumber(fc.days), by = fc.by, conf = conf, low = tonumber(fc.low), why = fc.why,
+    n = tonumber(fc.n or fc.samples) }
 end
 
 -- "Fri" from a unix time, the word itself when `by` is one; nil without.
@@ -424,20 +429,26 @@ end
 
 -- A live price under the forecast target: a flip call made on the spot.
 -- opts = { budget, verdict (L.ItemVerdict result), name }. nil unless the
--- forecast is confident, the item passes, and the price fits the budget.
+-- forecast is confident (rules.flipMinConf: the analyser's minConf is only
+-- the floor it forecasts from), the item passes and sells (fast / ok), the
+-- target sits within flipMaxRise of the item's level (a wilder forecast is
+-- noise), and the lot takes at most flipShare of the budget.
 function L.LiveFlip(itemID, item, now, opts, rules)
   rules = rules or L.Rules
   opts = opts or {}
   local fc = L.Forecast(item)
   if not fc or type(now) ~= "number" or now <= 0 then return nil end
-  if (fc.conf or 0) < (rules.minConf or 0.6) then return nil end
+  if (fc.conf or 0) < (rules.flipMinConf or 0.6) then return nil end
   if opts.verdict == false or not L.ItemVerdict(item) then return nil end
+  local speed = item.speed or item.sells
+  if speed ~= "fast" and speed ~= "ok" then return nil end
+  local level = tonumber(item.anchor or item.level or item.usual)
+  if level and level > 0 and fc.target > level * (rules.flipMaxRise or 1.5) then return nil end
   if now > fc.target * (rules.buyBelow or 0.8) then return nil end
-  if type(opts.budget) == "number" and opts.budget > 0 and now > opts.budget then return nil end
+  local stake = (type(opts.budget) == "number" and opts.budget > 0) and opts.budget * (rules.flipShare or 0.25) or nil
+  if stake and now > stake then return nil end
   local qty = 1
-  if type(opts.budget) == "number" and opts.budget > 0 then
-    qty = math.max(1, math.min(rules.lotSize or 20, math.floor(opts.budget / now)))
-  end
+  if stake then qty = math.max(1, math.min(rules.lotSize or 20, math.floor(stake / now))) end
   local gain = (fc.target * L.AH_CUT - now) * qty
   if gain < (rules.minGain or 0) then return nil end
   return {
@@ -445,6 +456,23 @@ function L.LiveFlip(itemID, item, now, opts, rules)
     price = now, qty = qty, sellAt = fc.target, sellBy = fc.by, gain = gain, why = fc.why or "Forecast",
     minutes = L.ACT_MINUTES.buy, tier = 1, live = true, order = 0,
   }
+end
+
+-- The forecast in the tooltip: "Forecast ~14s by Thu · 37% · weak". Weak
+-- under the flip confidence (never a buy on its own); the analyser's sample
+-- (fc.n days) when it sends one.
+function L.ForecastText(fc, rules)
+  if type(fc) ~= "table" or type(fc.target) ~= "number" then return nil end
+  rules = rules or L.Rules
+  local by = L.DayName(fc.by)
+  local text = "Forecast ~" .. L.Money(fc.target) .. (by and (" by " .. by) or "")
+  if fc.conf then
+    text = text .. " \194\183 " .. math.floor(fc.conf * 100 + 0.5) .. "%"
+    if fc.conf < (rules.flipMinConf or 0.6) then text = text .. " \194\183 weak" end
+  end
+  local n = tonumber(fc.n)
+  if n and n > 0 then text = text .. " \194\183 " .. n .. (n == 1 and " day" or " days") end
+  return text
 end
 
 -- A hold whose target the live price reached: a sell call made on the spot.
@@ -1250,8 +1278,11 @@ end
 --   buy / flip: valid only while live <= the max price; qty capped by the
 --     units available under it when known
 --   vendor: hidden when the house now pays more than the vendor
--- opts = { floor, held, sellPrice, available, rules }. Returns the call (its
--- price, gain, live, liveAt set) or nil, reason.
+--   post, after rules.maxExpiries expiries of the item (opts.expiries): never
+--     above the live low (1c under, the analyser's higher ask dropped); the
+--     vendor takes it when he pays about as much as the house would net
+-- opts = { floor, held, sellPrice, available, expiries, rules }. Returns the
+-- call (its price, gain, live, liveAt set) or nil, reason.
 function L.Reprice(call, live, opts)
   if type(call) ~= "table" or call.done ~= nil then return call end
   if type(live) ~= "table" or live.source ~= "live" or type(live.now) ~= "number" or live.now <= 0 then return call end
@@ -1262,6 +1293,22 @@ function L.Reprice(call, live, opts)
   if act == "post" then
     local under = L.UnderPrice(live.now)
     local floor = tonumber(call.floor) or tonumber(opts.floor)
+    local expiries = tonumber(opts.expiries) or 0
+    local tired = expiries >= (rules.maxExpiries or 2)
+    if tired then
+      call.expiries = expiries
+      -- RULES: repeated expiries mean reprice, vendor or stop
+      local vendor = tonumber(opts.sellPrice) or 0
+      if vendor > 0 and under then
+        local net = under * L.AH_CUT - L.PostDeposit(vendor, 1, opts.hours or 8, rules)
+        if vendor >= net * 0.9 then
+          call.act, call.price, call.why = "vendor", vendor, "Expired twice"
+          call.gain = vendor * qty
+          call.live, call.liveAt = true, live.at
+          return call
+        end
+      end
+    end
     if floor and live.now < floor then
       if (opts.held or 0) > 0 then
         call.act, call.why, call.price = "hold", "Low today", nil
@@ -1273,7 +1320,12 @@ function L.Reprice(call, live, opts)
     end
     local price = under or call.price
     if floor and price < floor then price = floor end
-    if call.price and price < call.price and not (floor and live.now <= call.price) then
+    if tired then
+      -- the live low is the most it may ask; the floor is at most the live low here
+      if under then price = math.min(price, under) end
+      if floor and price < floor then price = floor end
+      call.why = "Expired twice"
+    elseif call.price and price < call.price and not (floor and live.now <= call.price) then
       -- the analyser asked more and the market still bears it: keep the higher
       if live.now > call.price then price = math.max(price, call.price) end
     end
@@ -1351,6 +1403,26 @@ end
 L.RISK_COLORS = { low = { 0.45, 0.9, 0.5 }, mid = { 0.94, 0.75, 0.38 }, high = { 1, 0.45, 0.4 } }
 function L.RiskColor(risk)
   return L.RISK_COLORS[risk]
+end
+
+-- The order to work the house in: what he holds first (posts and live
+-- sells: stock into gold, 0.2 min each), then buys, then vendor sales and
+-- the rest, each by gain; done calls last. The order of a "Do now" group
+-- while the auction house is open.
+L.AH_RANK = { post = 1, test = 1, buy = 2, vendor = 3 }
+function L.AHOrder(calls)
+  local out = {}
+  for _, call in ipairs(calls or {}) do table.insert(out, call) end
+  table.sort(out, function(a, b)
+    if (a.done ~= nil) ~= (b.done ~= nil) then return a.done == nil end
+    local ra = L.AH_RANK[a.act or L.ADVICE_ACTS[a.key] or ""] or 4
+    local rb = L.AH_RANK[b.act or L.ADVICE_ACTS[b.key] or ""] or 4
+    if ra ~= rb then return ra < rb end
+    local ga, gb = a.gain or 0, b.gain or 0
+    if ga ~= gb then return ga > gb end
+    return (a.order or 0) < (b.order or 0)
+  end)
+  return out
 end
 
 -- Today's groups: now (AH and vendor calls), holding (holds), later
@@ -1764,6 +1836,43 @@ function L.CallsProfit(outcomes, fromTime)
     end
   end
   return total, n
+end
+
+-- Wins in a row: finished calls with a sale (newest first) that made money,
+-- counted until the first loss. A sell call with `from` closes its buy.
+function L.Streak(outcomes)
+  local list = {}
+  for _, o in pairs(outcomes or {}) do
+    if type(o) == "table" and (o.state == "done" or o.state == nil) and type(o.done) == "number" then
+      local net = o.net or (o.got and L.Net(o.got)) or nil
+      if net then
+        local paid = (type(o.from) == "string" and type(outcomes[o.from]) == "table" and outcomes[o.from].paid) or o.paid or 0
+        table.insert(list, { t = o.sold or o.done, profit = net - paid })
+      end
+    end
+  end
+  table.sort(list, function(a, b) return a.t > b.t end)
+  local n = 0
+  for _, e in ipairs(list) do
+    if e.profit > 0 then n = n + 1 else break end
+  end
+  return n
+end
+
+-- What his stock would fetch: units x the item's sale value x the cut, over
+-- items that sell. held = { [itemID] = units } (every place, every
+-- character); price(id) -> { value = copper per unit, sells, keep }. Returns
+-- the total and the number of items counted.
+function L.StockWorth(held, price)
+  local total, n = 0, 0
+  for itemID, units in pairs(held or {}) do
+    local p = type(units) == "number" and units > 0 and price(itemID) or nil
+    if p and not p.keep and p.sells ~= nil and type(p.value) == "number" and p.value > 0 then
+      total = total + units * p.value * L.AH_CUT
+      n = n + 1
+    end
+  end
+  return math.floor(total), n
 end
 
 -- Units bought for a call and not sold yet: { { call, id, qty, paid } },

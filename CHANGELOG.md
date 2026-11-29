@@ -1,5 +1,6 @@
 # Changelog
 
+- 0.7.0: a live buy-to-flip needs the analyser's `flipMinConf` (0.6; its `minConf` 0.3 is only the forecast floor), a seller that sells fast / ok, a target within 1.5x the level, and at most a quarter of the budget; mail gold from the house counts once (each take's money is booked by what its mail was, mail figures meet within 120 s, a repeated close is not a second mail; Money marks pre-fix Mail "?"); after two expiries a post never asks above the live low and turns into Vendor when the vendor pays about as much; Today's money line names the best sale; the Do-now order at the house is posts, buys, then the rest; Money shows stock worth and wins in a row; the forecast tooltip says "weak" under the flip confidence.
 - 0.6.2: MimezuPad v4; L2 / R2 with nothing that way leaves the focus where it is.
 - 0.6.1: MimezuPad v3; the focus follows a new view (a craft call opens Ledger), the window attached after its first Hide, the legend above the border, Ledger and Money page a long list when they have one choice.
 - 0.6.0: gamepad navigation in the window (MimezuPad): the d-pad walks the rows, A picks, B goes back, X is Done, L1 / R1 the tabs, L2 / R2 the sections, pages, profession or period. docs/PAD.md.

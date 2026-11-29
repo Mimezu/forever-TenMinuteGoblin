@@ -259,4 +259,41 @@ M.PostRecord(cp, { id = 20, item = 7966, qty = 2, unit = 600, dur = 2, t = t0 })
 M.PostGone(cp, 20, t0 + 5)
 eq(M.CancelMailMatch(cp, 7966, t0 + 10, 2).state, "cancelled", "the mail explains the gone post")
 
+-- 0.7.0: mail money keeps its own, longer window; a note names its category
+local ml = {}
+M.LedgerAdd(ml, 1000, 0, { auction = true, window = M.MAIL_WINDOW })
+M.LedgerAdd(ml, 500, 0, { auction = false })
+local mt, mparts = M.LedgerTake(ml, 1500, 30)
+eq(mt, 1000, "after 30 s only the mail entry (120 s window) is still waiting; the plain one (10 s) is gone")
+eq(mparts[1].auction, true, "the note names the money a sale"); eq(#ml, 0, "spent")
+M.LedgerAdd(ml, 1000, 0, { window = M.MAIL_WINDOW })
+eq(M.LedgerTake(ml, 1000, 121), 0, "past its window: dropped")
+-- Expiries of an item in the last 14 days
+local xp = {}
+M.PostRecord(xp, { id = 1, item = 2870, qty = 1, state = "expired", t = t0 - 20 * 86400, e = t0 - 19 * 86400 })
+M.PostRecord(xp, { id = 2, item = 2870, qty = 1, state = "expired", t = t0 - 3 * 86400, e = t0 - 2 * 86400 })
+M.PostRecord(xp, { id = 3, item = 2870, qty = 1, state = "expired", t = t0 - 86400, e = t0 })
+M.PostRecord(xp, { id = 4, item = 2870, qty = 1, state = "sold", t = t0 - 86400, e = t0 })
+M.PostRecord(xp, { id = 5, item = 3858, qty = 1, state = "expired", t = t0 - 86400, e = t0 })
+eq(M.Expiries(xp, 2870, t0, 14), 2, "two expiries in the window (the old one and the sale do not count)")
+eq(M.Expiries(xp, 2870, t0, 30), 3, "a wider window finds the old one"); eq(M.Expiries(xp, 3858, t0), 1, "another item"); eq(M.Expiries(nil, 1, t0), 0, "no posts")
+-- The best sale since a time
+local bs = {}
+M.PostRecord(bs, { id = 1, item = 2772, qty = 20, soldQty = 20, state = "sold", net = 7000, t = t0 - 3600, e = t0 + 100 })
+M.PostRecord(bs, { id = 2, item = 3860, qty = 5, soldQty = 5, state = "sold", got = 20000, t = t0 - 3600, e = t0 + 200 })
+M.PostRecord(bs, { id = 3, item = 2589, qty = 10, soldQty = 10, state = "sold", net = 90000, t = t0 - 86400, e = t0 - 50000 })
+M.PostRecord(bs, { id = 4, item = 2589, qty = 10, state = "expired", t = t0 - 3600, e = t0 + 300 })
+local best = M.BestSale(bs, t0)
+eq(best.item, 3860, "the biggest net since the start (got x 0.95 when net is missing)"); eq(best.net, 19000, "its net")
+eq(M.BestSale(bs, t0 - 86400).item, 2589, "a wider span: the old big one"); eq(M.BestSale(bs, t0 + 1000), nil, "nothing since: nil")
+-- Old mail days: the "?" marker
+local md = M.Fresh(nil)
+M.Record(md, 100, "in", "mail", 500); M.Record(md, 105, "in", "ah", 500)
+eq(M.MailDoubt(md, 103, nil), true, "a mail day before the fix: doubt")
+eq(M.MailDoubt(md, 103, 101), false, "the period starts after that day: no doubt")
+eq(M.MailDoubt(md, 100, nil), false, "the fix came before every mail day: no doubt")
+eq(M.MailDoubt(md, nil, nil), false, "no fix day recorded: no marker")
+md.weeks[10] = { ["in:mail"] = 5 }
+eq(M.MailDoubt(md, 100, nil), true, "an old week with mail gold: doubt over All"); eq(M.MailDoubt(md, 100, 99), false, "but not over a period")
+
 if fails == 0 then print("ok") else print(fails .. " failures"); os.exit(1) end

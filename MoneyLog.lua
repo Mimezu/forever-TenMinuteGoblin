@@ -429,6 +429,49 @@ function M.PostsPrune(posts, now, days)
   return posts
 end
 
+-- Expiries of one item in the last `days` (14): the count RULES calls
+-- "repeated" (reprice, vendor or stop).
+function M.Expiries(posts, itemID, now, days)
+  local cutoff = (now or 0) - (days or 14) * M.DAY
+  local n = 0
+  for _, p in ipairs(posts or {}) do
+    if p.item == itemID and p.state == "expired" and (p.e or p.t or 0) >= cutoff then n = n + 1 end
+  end
+  return n
+end
+
+-- The best sale since `fromTime`: the post that netted the most (a part sale
+-- counts what it got so far). nil without one.
+function M.BestSale(posts, fromTime)
+  local best
+  for _, p in ipairs(posts or {}) do
+    local when = p.e or p.gone or p.t or 0
+    local net = p.net or (p.got and math.floor(p.got * 0.95)) or 0
+    if (p.soldQty or 0) > 0 and net > 0 and when >= (fromTime or 0) and (best == nil or net > best.net) then
+      best = { item = p.item, net = net, qty = p.soldQty, unit = p.unit, t = when }
+    end
+  end
+  return best
+end
+
+-- Did the period's mail income come from before the ledger fix (fixDay)?
+-- Until 0.7.0 a sale's gold could be booked twice, as AH and as mail; old
+-- days cannot be rewritten, so the Mail row says "?" over them.
+function M.MailDoubt(store, fixDay, fromDay)
+  if type(store) ~= "table" or type(fixDay) ~= "number" then return false end
+  for day, bucket in pairs(store.days or {}) do
+    if type(day) == "number" and day < fixDay and (fromDay == nil or day >= fromDay) and (bucket["in:mail"] or 0) > 0 then
+      return true
+    end
+  end
+  if fromDay == nil then
+    for _, bucket in pairs(store.weeks or {}) do
+      if (bucket["in:mail"] or 0) > 0 then return true end
+    end
+  end
+  return false
+end
+
 -- { posted, sold, expired, cancelled, open, rate (sold / decided), bestDur (hours) }
 function M.PostStats(posts)
   local s = { posted = 0, sold = 0, expired = 0, cancelled = 0, open = 0, byDur = {} }
@@ -498,9 +541,12 @@ end
 -- Meeting ledgers: an exact figure and its purse delta arrive in either
 -- order, seconds apart. Whichever comes first waits here for the other.
 ---------------------------------------------------------------------------
--- ledger = list of { amount, t, ... }; entries older than the window are
--- dropped on the next take (a counterpart that never came).
+-- ledger = list of { amount, t, window, ... }; entries older than the window
+-- (their own, else the take's) are dropped on the next take (a counterpart
+-- that never came). Mail money waits longer: the sale mail's close can trail
+-- its purse change by many seconds when a whole inbox is opened at once.
 M.MEET_WINDOW = 10
+M.MAIL_WINDOW = 120
 
 function M.LedgerAdd(ledger, amount, now, extra)
   if type(ledger) ~= "table" or type(amount) ~= "number" or amount <= 0 then return nil end
@@ -519,7 +565,7 @@ function M.LedgerTake(ledger, amount, now, window)
   local i = 1
   while i <= #ledger do
     local e = ledger[i]
-    if now ~= nil and (now - (e.t or 0)) > window then
+    if now ~= nil and (now - (e.t or 0)) > (e.window or window) then
       table.remove(ledger, i)
     else
       local left = amount - taken

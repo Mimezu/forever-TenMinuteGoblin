@@ -66,6 +66,8 @@ local function InitDB()
   db.mailSeen = nil -- sales are counted when their mail is consumed (0.3.0)
   L.PruneSeen(db.seen, Now(), 14)
   Ensure(db.money, "chars", "flips")
+  -- 0.7.0: mail gold from the house counts once; days before this are shown with a "?"
+  if db.money.ledgerFix == nil then db.money.ledgerFix = M.Day(Now()) end
   if db.settings.showUnproven == nil then db.settings.showUnproven = false end
   if db.settings.briefing == nil then db.settings.briefing = true end
   if db.settings.tooltip == nil then db.settings.tooltip = true end
@@ -825,6 +827,8 @@ local taking -- { index, mail }: the mail a hooked take was called on
 -- in either order: whichever comes first waits in its ledger (MoneyLog).
 local skips = {}   -- exact income written; its purse delta is skipped
 local settled = {} -- purse delta written at the mailbox; its exact figure replaces it
+local takenMoney = {} -- money mails taken (amount, auction = a sale): names the purse delta's category
+local lastClosed -- { index, at }: the last CLOSE_INBOX_ITEM, so a repeat for the same index is not a second mail
 local function Invoice(index)
   local r = { pcall(GetInboxInvoiceInfo, index) }
   if not r[1] then return nil end
@@ -886,7 +890,11 @@ local function ConsumeMail(m)
       M.Record(store, day, "in", "ah", sale.net)
       local left = M.Refund(store, day, "deposit", sale.refund)
       if left > 0 then M.Record(store, day, "in", "ah", left) end -- a deposit the ledger never saw spent
-      if sale.moneyIn > taken then M.LedgerAdd(skips, sale.moneyIn - taken, GetTime()) end
+      if sale.moneyIn > taken then
+        -- the purse delta is still to come: it skips this, and the take's note on it is spent
+        M.LedgerAdd(skips, sale.moneyIn - taken, GetTime(), { window = M.MAIL_WINDOW })
+        M.LedgerTake(takenMoney, sale.moneyIn - taken, GetTime())
+      end
       G.Changed("money")
     end
     if itemID then
@@ -915,7 +923,10 @@ local function ConsumeMail(m)
       for _, part in ipairs(parts) do M.Unrecord(store, part.day, "in", part.cat, part.amount) end
       local left = M.Refund(store, day, "ahbuy", m.money)
       if left > 0 then M.Record(store, day, "in", "mail", left) end
-      if m.money > taken then M.LedgerAdd(skips, m.money - taken, GetTime()) end
+      if m.money > taken then
+        M.LedgerAdd(skips, m.money - taken, GetTime(), { window = M.MAIL_WINDOW })
+        M.LedgerTake(takenMoney, m.money - taken, GetTime())
+      end
       G.Changed("money")
     end
     return true
@@ -942,8 +953,16 @@ local function ConsumeMail(m)
 end
 
 function G.MailClosed(index)
-  local m = (taking and taking.index == index) and taking.mail or mailCache[index]
+  local m
+  if taking and taking.index == index then
+    m = taking.mail
+  elseif not (lastClosed and lastClosed.index == index and (GetTime() - lastClosed.at) < 1) then
+    -- no take of our own: the cached mail, unless this index closed a moment
+    -- ago (the client repeating itself; the cache may already hold the next mail)
+    m = mailCache[index]
+  end
   taking = nil
+  lastClosed = { index = index, at = GetTime() }
   mailCache = {} -- indices shift; the next MAIL_INBOX_UPDATE refills
   if m and ConsumeMail(m) then G.Changed("sales") end
 end
@@ -1004,6 +1023,54 @@ function G.PostStats()
     for _, p in ipairs(rec.posts or {}) do table.insert(all, p) end
   end
   return M.PostStats(all)
+end
+
+-- Expiries of an item over every character's posts, the last 14 days.
+function G.Expiries(itemID)
+  local n = 0
+  for _, rec in pairs(db.chars) do n = n + M.Expiries(rec.posts, itemID, Now(), 14) end
+  return n
+end
+
+-- The best sale since `fromTime` (the session's start by default), any character.
+function G.BestSale(fromTime)
+  local best
+  for _, rec in pairs(db.chars) do
+    local b = M.BestSale(rec.posts, fromTime or session.start)
+    if b and (best == nil or b.net > best.net) then best = b end
+  end
+  return best
+end
+
+-- Wins in a row over the calls.
+function G.Streak()
+  return L.Streak(db.calls)
+end
+
+-- What the account's stock would fetch at the house: every item he holds
+-- (bags, bank, mail, auctions, every character) that sells, at its realised
+-- anchor, else its level, else the usual, after the cut. Kept items and his
+-- tools never count. Returns copper, items.
+function G.StockWorth()
+  local held = {}
+  for _, rec in pairs(db.chars) do
+    local inv = rec.inventory
+    if type(inv) == "table" then
+      for _, place in ipairs({ "bags", "bank", "mail" }) do
+        for itemID, n in pairs(inv[place] or {}) do
+          if type(n) == "number" then held[itemID] = (held[itemID] or 0) + n end
+        end
+      end
+      for itemID, a in pairs(inv.auctions or {}) do
+        if type(a) == "table" and type(a.n) == "number" then held[itemID] = (held[itemID] or 0) + a.n end
+      end
+    end
+  end
+  return L.StockWorth(held, function(itemID)
+    local p = P.Price(itemID)
+    if not p then return nil end
+    return { value = p.anchor or p.level or p.ah, sells = (p.speed ~= "dead") and p.sells or nil, keep = G.KeepReason(itemID) ~= nil }
+  end)
 end
 
 ---------------------------------------------------------------------------
@@ -1516,7 +1583,8 @@ function G.Calls()
       local level = P.Level(call.id)
       if level then floor = math.floor(level * (G.Rules().holdBelow or 0.75)) end
     end
-    return { floor = floor, held = G.Holdings(call.id), sellPrice = G.SellPrice(call.id), rules = G.Rules() }
+    return { floor = floor, held = G.Holdings(call.id), sellPrice = G.SellPrice(call.id), rules = G.Rules(),
+      expiries = G.Expiries(call.id) }
   end)
   G.hiddenCrafts = (hiddenCrafts or 0) + (hiddenLive or 0)
   -- buy calls ask for what he still needs after the stock he can reach, and
@@ -1929,6 +1997,21 @@ local function SettleMoney()
     local taken = M.LedgerTake(skips, delta, GetTime())
     delta = delta - taken
   end
+  if delta > 0 and ctx.mail then
+    -- money taken from mails, each by what its mail was (a sale or a letter),
+    -- whatever flag the last take left behind; a sale's exact figure replaces it
+    local matched, parts = M.LedgerTake(takenMoney, delta, GetTime())
+    if matched > 0 then
+      local day = M.Day(Now())
+      for _, part in ipairs(parts) do
+        local cat = part.auction and "ah" or "mail"
+        M.Record(G.MoneyStore(), day, "in", cat, part.amount)
+        M.LedgerAdd(settled, part.amount, GetTime(), { day = day, cat = cat, window = M.MAIL_WINDOW })
+      end
+      delta = delta - matched
+      G.Changed("money")
+    end
+  end
   if delta ~= 0 then
     local dir, cat = M.Classify(delta, Context())
     if dir then
@@ -1937,7 +2020,7 @@ local function SettleMoney()
       if dir == "in" and ctx.mail then
         -- mailbox money settled before its mail was consumed: a sale mail
         -- read later takes it back out of whatever it was booked as
-        M.LedgerAdd(settled, delta, GetTime(), { day = day, cat = cat })
+        M.LedgerAdd(settled, delta, GetTime(), { day = day, cat = cat, window = M.MAIL_WINDOW })
       end
       if cat == "ahbuy" and active then G.CheckBuyCalls() end
       G.Changed("money")
@@ -1993,6 +2076,10 @@ local function HookMoneySources()
     local m = taking and taking.mail or nil
     local bySubject = m and soldMailPattern and type(m.subject) == "string" and m.subject:match(soldMailPattern) ~= nil
     ctx.mailAuction = invoiceType == "seller" or bySubject or false
+    -- the money this take brings, named now: the purse delta finds it here
+    if m and type(m.money) == "number" and m.money > 0 then
+      M.LedgerAdd(takenMoney, m.money, GetTime(), { auction = ctx.mailAuction, window = M.MAIL_WINDOW })
+    end
     if db.settings.debug then
       Print(("mail take: %s · invoice %s · %s"):format(tostring(m and m.subject), tostring(invoiceType), L.Money(m and m.money or 0)))
     end
@@ -2075,12 +2162,8 @@ local function TooltipLine(tooltip, link)
   local item = P.DataItem(itemID)
   local note = L.ItemNote(item)
   if note then tooltip:AddLine("|cff808080" .. note .. "|r") end
-  local fc = L.Forecast(item)
-  if fc then
-    local by = L.DayName(fc.by)
-    tooltip:AddLine("|cff9ad7ffForecast ~" .. L.Money(fc.target) .. (by and (" by " .. by) or "")
-      .. (fc.conf and (" (" .. math.floor(fc.conf * 100 + 0.5) .. "%)") or "") .. "|r")
-  end
+  local fcText = L.ForecastText(L.Forecast(item), G.Rules())
+  if fcText then tooltip:AddLine("|cff9ad7ff" .. fcText .. "|r") end
   local nobuy = G.NoBuy(itemID)
   if nobuy then tooltip:AddLine("|cffff7a5cNo buy \194\183 " .. nobuy .. "|r") end
 end

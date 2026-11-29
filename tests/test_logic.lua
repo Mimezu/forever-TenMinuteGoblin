@@ -509,15 +509,33 @@ eq(select(1, L.HoldStatus(fc, 3000, fri + 86400)), "Late", "past by")
 local word, left = L.HoldStatus(fc, 3000, fri - 2 * 86400)
 eq(word, "On track", "on track"); eq(left, 2, "two days left")
 eq(L.HoldStatus(nil, 100, fri), nil, "no forecast, no status")
-local lf = L.LiveFlip(1, fcItem, 1900, { budget = 100300, name = "Basilisk Brain" })
+local lf = L.LiveFlip(1, fcItem, 1900, { budget = 200000, name = "Basilisk Brain" })
 eq(lf ~= nil, true, "a live price under 80% of the target is a flip")
 eq(lf.call, "live:buy:1", "stable live id"); eq(lf.qty, 20, "lot capped at 20"); eq(lf.sellAt, 4500, "sell target carried"); eq(lf.live, true, "marked live")
-eq(L.LiveFlip(1, fcItem, 3700, { budget = 100300 }), nil, "not cheap enough against the target")
+eq(L.LiveFlip(1, fcItem, 3700, { budget = 200000 }), nil, "not cheap enough against the target")
 eq(L.LiveFlip(1, fcItem, 1900, { budget = 1000 }), nil, "over the budget per unit")
 eq(L.LiveFlip(1, { sells = "fast", fc = { target = 4500, conf = 0.4 } }, 1900, {}), nil, "a weak forecast is no flip")
 eq(L.LiveFlip(1, { fc = { target = 4500, conf = 0.9 } }, 1900, {}), nil, "the verdict still applies (no sells word)")
 eq(L.LiveFlip(1, { sells = "fast", speed = "dead", fc = { target = 4500, conf = 0.9 } }, 1900, {}), nil, "dead items never flip")
-eq(L.LiveFlip(1, fcItem, 1900, { budget = 4000 }).qty, 2, "the budget sizes the lot")
+eq(L.LiveFlip(1, fcItem, 1900, { budget = 16000 }).qty, 2, "a quarter of the budget sizes the lot")
+eq(L.LiveFlip(1, fcItem, 1900, { budget = 100300 }).qty, 13, "one flip spends at most a quarter of the budget")
+eq(L.LiveFlip(1, fcItem, 1900, { budget = 7000 }), nil, "a unit over a quarter of the budget: no flip")
+-- 0.7.0: the analyser's minConf is its forecast floor (0.3); a live buy needs flipMinConf
+local loose = L.RulesFrom({ minConf = 0.3 })
+eq(loose.minConf, 0.3, "the analyser's forecast floor read"); eq(loose.flipMinConf, 0.6, "the flip confidence keeps its fallback")
+eq(L.LiveFlip(1, { sells = "fast", fc = { target = 4500, conf = 0.37 } }, 1900, { budget = 200000 }, loose), nil, "a 37% forecast never calls Buy")
+eq(L.RulesFrom({ minConf = 0.3, flipMinConf = 0.7 }).flipMinConf, 0.7, "the analyser's flipMinConf read")
+eq(L.LiveFlip(1, fcItem, 1900, { budget = 200000 }, L.RulesFrom({ minConf = 0.3, flipMinConf = 0.75 })), nil, "70% under a 75% bar: no flip")
+eq(L.LiveFlip(1, { sells = "fast", level = 2000, fc = { target = 4500, conf = 0.9 } }, 1900, { budget = 200000 }), nil, "a target over 1.5x the level is noise")
+eq(L.LiveFlip(1, { sells = "fast", level = 2000, anchor = 3200, fc = { target = 4500, conf = 0.9 } }, 1900, { budget = 200000 }) ~= nil, true, "the realised anchor is the level that counts")
+eq(L.LiveFlip(1, { sells = "fast", level = 3100, fc = { target = 4500, conf = 0.9 } }, 1900, { budget = 200000 }) ~= nil, true, "within 1.5x of the level: a flip")
+eq(L.LiveFlip(1, { sells = "slow", fc = { target = 4500, conf = 0.9 } }, 1900, { budget = 200000 }), nil, "a slow seller is no live flip")
+eq(L.LiveFlip(1, { sells = "fast", speed = "slow", fc = { target = 4500, conf = 0.9 } }, 1900, { budget = 200000 }), nil, "the analyser's slow speed wins over the sells word")
+eq(L.LiveFlip(1, { sells = "slow", speed = "ok", fc = { target = 4500, conf = 0.9 } }, 1900, { budget = 200000 }) ~= nil, true, "ok speed sells")
+eq(L.ForecastText(fc), "Forecast ~45s by Fri \194\183 70%", "forecast text")
+eq(L.ForecastText(L.Forecast({ fc = { target = 1400, by = "Thu", conf = 0.37 } })), "Forecast ~14s by Thu \194\183 37% \194\183 weak", "a weak forecast says so")
+eq(L.ForecastText(L.Forecast({ fc = { target = 1400, conf = 0.8, n = 2 } })), "Forecast ~14s \194\183 80% \194\183 2 days", "the sample when sent")
+eq(L.ForecastText(nil), nil, "no forecast, no text")
 local ls = L.LiveSell(1, fcItem, 4600, 5, { name = "Basilisk Brain" })
 eq(ls.act, "post", "a hit target is a sell call"); eq(ls.price, 4600, "at the live price"); eq(ls.call, "live:sell:1", "stable id")
 eq(L.LiveSell(1, fcItem, 4000, 5), nil, "under the target: keep holding")
@@ -984,5 +1002,54 @@ local on, word = L.PadGroups(today, 9); eq(on, true, "sections: groups"); eq(wor
 on, word = L.PadGroups(deals, 9); eq(on, true, "a long list: pages"); eq(word, "Pages", "a long list: the word")
 on = L.PadGroups(list("rrr"), 9); eq(on, false, "a short list: no L2 / R2")
 eq(L.PadFocusable({ section = true }), false, "a label is never focused")
+
+-- 0.7.0: after two expiries the post never asks more than the live low; the vendor takes it when he pays as much
+local function post(price, floor) return { act = "post", key = "sell", id = 3860, qty = 20, price = price, floor = floor, gain = 1 } end
+local rp = L.Reprice(post(1400, 1100), { now = 1450, source = "live", at = 5 }, { held = 20, sellPrice = 350, expiries = 2 })
+eq(rp.price, 1449, "two expiries: just under the live low, never the analyser's higher ask"); eq(rp.why, "Expired twice", "the row says why")
+rp = L.Reprice(post(1500, 1100), { now = 1450, source = "live" }, { held = 20, sellPrice = 350, expiries = 2 })
+eq(rp.price, 1449, "the analyser asked 15s over a 14s50 low: capped under the low"); eq(rp.analyserPrice, 1500, "its ask kept aside")
+local once = L.Reprice(post(1500, 1100), { now = 1450, source = "live" }, { held = 20, sellPrice = 350, expiries = 1 })
+eq(once.price, 1449, "one expiry: priced like any post, 1c under the live low"); eq(once.why, nil, "and nothing to say about it")
+rp = L.Reprice(post(1400, 1100), { now = 1300, source = "live" }, { held = 20, sellPrice = 1200, expiries = 3 })
+eq(rp.act, "vendor", "the vendor pays about the net of 12s99: vendor it"); eq(rp.price, 1200, "at the vendor's price"); eq(rp.gain, 24000, "the lot's vendor gain"); eq(rp.expiries, 3, "the count carried")
+eq(L.Reprice(post(1400, 1100), { now = 1300, source = "live" }, { held = 20, sellPrice = 1200, expiries = 1 }).act, "post", "one expiry: still a post")
+eq(L.Reprice(post(1400, 1100), { now = 1300, source = "live" }, { held = 20, sellPrice = 900, expiries = 2 }).act, "post", "the vendor pays too little: reprice instead")
+rp = L.Reprice(post(1400, 1100), { now = 1050, source = "live" }, { held = 20, sellPrice = 200, expiries = 2 })
+eq(rp.act, "hold", "under the floor, vendor pays little: stop (hold)")
+eq(L.Reprice(post(1400, 1100), { now = 1050, source = "live" }, { held = 20, sellPrice = 950, expiries = 2 }).act, "vendor", "under the floor and the vendor pays as much: vendor")
+eq(L.Reprice(post(1400, 1100), { now = 1100, source = "live" }, { held = 20, expiries = 2 }).price, 1100, "the live low at the floor: the floor, never above the low")
+
+-- 0.7.0: the order at the house, wins in a row, what the stock is worth
+local ahCalls = {
+  { call = "b1", act = "buy", gain = 900, order = 1 }, { call = "v1", act = "vendor", gain = 5000, order = 2 },
+  { call = "p1", act = "post", gain = 100, order = 3 }, { call = "p2", act = "post", gain = 400, order = 4 },
+  { call = "d1", act = "post", gain = 9000, order = 5, done = 1 }, { call = "t1", key = "sell", test = true, act = "test", gain = 50, order = 6 },
+}
+local ordered = L.AHOrder(ahCalls)
+eq(ordered[1].call, "p2", "posts first, the bigger gain first"); eq(ordered[2].call, "p1", "then the smaller post")
+eq(ordered[3].call, "t1", "a probe posts too"); eq(ordered[4].call, "b1", "then buys"); eq(ordered[5].call, "v1", "vendor sales after")
+eq(ordered[6].call, "d1", "done last"); eq(#ahCalls, 6, "the input list untouched"); eq(ahCalls[1].call, "b1", "and in its order")
+eq(#L.AHOrder(nil), 0, "nothing: nothing")
+local wins = {
+  s1 = { state = "done", done = 10, sold = 10, net = 500, from = "b1" }, b1 = { state = "done", done = 5, paid = 300, sold = 10 },
+  s2 = { state = "done", done = 20, sold = 20, net = 700, paid = 200 },
+  s3 = { state = "done", done = 30, sold = 30, got = 1000, paid = 100 },
+  open = { state = "done", done = 40, paid = 100 },
+}
+eq(L.Streak(wins), 3, "three sales in a row made money (the open buy does not count)")
+wins.s2.net = 100
+eq(L.Streak(wins), 1, "a loss in the middle: the streak counts from the newest")
+wins.s3.got = 50
+eq(L.Streak(wins), 0, "the newest lost: no streak"); eq(L.Streak(nil), 0, "no calls, no streak")
+local heldStock = { [1] = 10, [2] = 5, [3] = 2, [4] = 1 }
+local worth, worthN = L.StockWorth(heldStock, function(id)
+  if id == 1 then return { value = 1000, sells = "fast" } end          -- 10 x 10s x 0.95 = 95s
+  if id == 2 then return { value = 2000, sells = "slow" } end          -- 5 x 20s x 0.95 = 95s
+  if id == 3 then return { value = 50000, sells = "fast", keep = true } end -- kept: never
+  return { value = 300 }                                               -- no seller: not counted
+end)
+eq(worth, 19000, "stock worth: what sells, at its value, after the cut"); eq(worthN, 2, "two items counted")
+eq(L.StockWorth(nil, function() end), 0, "nothing held")
 
 if fails == 0 then print("ok") else print(fails .. " failures"); os.exit(1) end

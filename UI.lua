@@ -531,14 +531,18 @@ end
 -- Today: the call sheet
 ---------------------------------------------------------------------------
 
--- "+12s today · Calls 3h · Prices 2h": the day's gain, the analyser's age,
--- the price source's age.
+-- "Best Iron Ore 7g 39s · Calls 3h · Prices 2h": the session's best sale,
+-- the analyser's age, the price source's age (the day's gain is the line's
+-- own name).
 local function Right()
   local data = P.Data()
   local text = P.SourceText()
   if data then text = "Calls " .. L.AgeText(data.age) .. "  \194\183  " .. text end
-  local gain = L.SessionGain(G.session.startMoney, GetMoney())
-  if gain and gain ~= 0 then text = L.Gain(gain) .. " today  \194\183  " .. text end
+  local best = G.BestSale()
+  if best then
+    local name = G.ItemName(best.item)
+    if name then text = "Best " .. name .. " " .. L.RoundMoney(best.net) .. "  \194\183  " .. text end
+  end
   return text
 end
 
@@ -598,6 +602,8 @@ function UI.TodayView(page)
   local data = P.Data()
   local mine, others = G.Calls()
   local groups = L.TodayGroups(mine)
+  -- at the house: stock into gold first (posts), then buys, then the rest
+  if G.AHOpen() then groups.now = L.AHOrder(groups.now) end
   local notes = {}
   for _, note in ipairs(L.Notes(data and data.advice)) do
     if G.Mode() == 3 or not note:lower():match("g/h") then table.insert(notes, note) end
@@ -838,10 +844,14 @@ function UI.MoneyView(page)
   local store = page.char and G.MoneyStore(page.char) or G.MoneyAll()
   local sum = M.Sum(store, M.From(page.period, today), today)
   local rows = {}
+  -- mail gold from before the ledger fix may hold sales already counted under AH
+  local mailDoubt = M.MailDoubt(store, G.db.money.ledgerFix, M.From(page.period, today))
   if sum.inTotal > 0 then
     table.insert(rows, { name = "In", section = true, b = L.MoneyColor(sum.inTotal), bLabel = "Total", bColor = S.GREEN })
     for _, r in ipairs(M.Rows(sum, "in")) do
-      table.insert(rows, { name = r.label, icon = ICONS .. "INV_Misc_Coin_01", b = L.MoneyColor(r.amount), bLabel = "In" })
+      local doubt = r.cat == "mail" and mailDoubt
+      table.insert(rows, { name = r.label, icon = ICONS .. "INV_Misc_Coin_01", b = L.MoneyColor(r.amount), bLabel = "In",
+        word = doubt and "?" or nil, wordColor = S.DIM, tip = doubt and "Before 0.7.0 this held AH sales too" or nil })
     end
   end
   if sum.outTotal > 0 then
@@ -853,7 +863,15 @@ function UI.MoneyView(page)
   local flips, bought, sold = M.FlipTotal(G.db.money.flips)
   local callsProfit, callsN = L.CallsProfit(G.db.calls, Now() - 7 * L.DAY)
   if callsN > 0 then
-    table.insert(rows, { name = "Calls", sub = callsN .. " this week", icon = ICONS .. "INV_Misc_Note_01", b = L.Gain(callsProfit), bLabel = "Profit", bColor = callsProfit >= 0 and S.GREEN or S.RED })
+    local streak = G.Streak()
+    local sub = callsN .. " this week"
+    if streak >= 2 then sub = sub .. "  \194\183  " .. streak .. " wins in a row" end
+    table.insert(rows, { name = "Calls", sub = sub, icon = ICONS .. "INV_Misc_Note_01", b = L.Gain(callsProfit), bLabel = "Profit", bColor = callsProfit >= 0 and S.GREEN or S.RED })
+  end
+  local worth, worthN = G.StockWorth()
+  if worth > 0 then
+    table.insert(rows, { name = "Stock", sub = worthN .. (worthN == 1 and " item" or " items"), icon = ICONS .. "INV_Misc_Bag_08",
+      b = "~" .. L.MoneyColor(worth), bLabel = "Worth", tip = "Usual price after the cut, items that sell" })
   end
   if bought > 0 or sold > 0 then
     table.insert(rows, { name = "Flips", sub = "Bought " .. L.Money(bought) .. "  \194\183  Sold " .. L.Money(sold), icon = ICONS .. "INV_Misc_Bag_10_Blue", b = L.Gain(flips), bLabel = "Profit", bColor = flips >= 0 and S.GREEN or S.RED })
