@@ -13,6 +13,7 @@ Gold for a player with little auction-house time. Claude makes the calls, you ca
 - **Vendor**: auctions below vendor price; vendors worth a trip.
 - **Ledger**: your recipes, every profession: Cost, Profit, Make / Wait / Skip. Click a craft: its mats go to Mastercraft's tracker.
 - **Crates**: Waylaid Crates by cost per Merchant's Favor (crate + cheapest bundle, today's prices). Click one: its bundles, and the AH search.
+- **Writs**: Craftsman's Writs by cost per reputation (writ + the item it asks, less the coin pouch), done today last; the receipt road (crates + Forged Delivery Receipt) on top to beat.
 - **Money**: in, out, net by day; calls (wins in a row), flips, posts, stock worth; All or one character.
   Today's money line names the session's best sale.
 - **Today's calls** (on Today): open, done, later, passed, expired; Show again; the last 7 days.

@@ -17,6 +17,7 @@ local PAGES = {
   { key = "ledger", name = "Ledger", icon = ICONS .. "Trade_BlackSmithing" },
   { key = "money", name = "Money", icon = ICONS .. "INV_Misc_Coin_02" },
   { key = "crates", name = "Crates", icon = ICONS .. "INV_Crate_01" },
+  { key = "writs", name = "Writs", icon = ICONS .. "INV_Misc_Note_01" },
 }
 
 local window, content, tabs, pages, current
@@ -1024,7 +1025,54 @@ function UI.BundlesView(crateID)
     rebuild = function() return UI.BundlesView(crateID) end }
 end
 
-local VIEWS = { today = UI.TodayView, deals = UI.DealsView, vendor = UI.VendorView, ledger = UI.LedgerView, money = UI.MoneyView, crates = UI.CratesView }
+---------------------------------------------------------------------------
+-- Writs: Craftsman's Writs by cost per reputation (the writ + the item it
+-- asks for, less the coin pouch), cheapest first; the ones done today last.
+-- The receipt road (crates + Forged Delivery Receipt, Friendly) on top to
+-- beat. Rebuilt on every price update.
+---------------------------------------------------------------------------
+
+local function WritModel(w)
+  local where = w.zone and (w.npc and (w.npc .. ", " .. w.zone) or w.zone) or "Hand-in ?"
+  local item = (w.qty > 1 and (w.qty .. " ") or "") .. w.name
+  local sub
+  if w.done then sub = "Done today  \194\183  " .. where
+  elseif not w.writPrice then sub = item .. "  \194\183  no writ listed"
+  elseif not w.unit then sub = item .. "  \194\183  no item listed"
+  else sub = item .. "  \194\183  " .. where .. (w.old and "  \194\183  old price" or "") end
+  local tip = "Writ " .. L.Money(w.writPrice) .. "\n" .. item .. " " .. L.Money(w.itemCost)
+    .. "\nPouch ~" .. L.Money(w.pouch) .. "\n" .. (w.net and (L.Money(w.net) .. " for " .. w.rep .. " rep") or "")
+    .. "\n" .. G.Writs.PROF[w.prof] .. "  \194\183  " .. where
+  return {
+    icon = ItemIcon(w.item, ICONS .. "INV_Misc_Note_01"), name = item, sub = sub,
+    word = w.done and "Done" or ("+" .. w.rep), wordColor = w.done and S.DIM or S.GREEN,
+    a = w.net and L.MoneyColor(w.net) or nil, aLabel = "Cost",
+    b = w.per and L.MoneyColor(w.per) or nil, bLabel = "Per rep",
+    onClick = function() G.SearchAll({ "Craftsman's Writ: " .. w.name, w.name }) end,
+    tip = tip,
+  }
+end
+
+function UI.WritsView(page)
+  page = page or pages.writs
+  local rows = {}
+  local per, crate, cheapest = G.ReceiptPer()
+  if per then
+    table.insert(rows, {
+      icon = ItemIcon(crate.id, ICONS .. "INV_Crate_01"), name = "Receipt: crates + 50 rep",
+      sub = "15 favor via " .. crate.name .. "  \194\183  crate " .. L.RoundMoney(cheapest) .. "  \194\183  Friendly",
+      word = "+50", wordColor = S.DIM, b = L.MoneyColor(per), bLabel = "Per rep",
+      onClick = function() UI.Select("crates") end,
+      tip = "Forged Delivery Receipt: 15 favor + an empty crate\n15 x " .. L.Money(crate.per) .. " + " .. L.Money(cheapest),
+    })
+  end
+  for _, w in ipairs(G.WritRows()) do table.insert(rows, WritModel(w)) end
+  local empty, action = ScanEmpty("No writ prices")
+  return { title = "Writs", rows = rows, right = P.SourceText(), empty = empty, action = action,
+    rebuild = function() return UI.WritsView(page) end }
+end
+
+local VIEWS = { today = UI.TodayView, deals = UI.DealsView, vendor = UI.VendorView, ledger = UI.LedgerView, money = UI.MoneyView, crates = UI.CratesView, writs = UI.WritsView }
 
 function UI.Refresh()
   if not (window and window:IsShown() and current) then return end

@@ -399,6 +399,30 @@ function G.CrateRows()
   return G.Crates.Rank(CratePrice, CrateTooltip)
 end
 
+-- Craftsman's Writs by cost per reputation (Writs.lua), the same prices; a
+-- writ whose daily quest is done today goes last.
+local function QuestDone(questID)
+  local f = (C_QuestLog and C_QuestLog.IsQuestFlaggedCompleted) or IsQuestFlaggedCompleted
+  if not f then return false end
+  local ok, done = pcall(f, questID)
+  return ok and done == true
+end
+
+function G.WritRows()
+  return G.Writs.Rank(CratePrice, function(writ) return QuestDone(G.Writs.Quest(writ)) end)
+end
+
+-- The receipt road's cost per reputation: the crates' best cost per favor,
+-- and the cheapest empty crate on the house.
+function G.ReceiptPer()
+  local rows = G.CrateRows()
+  local cheapest
+  for _, r in ipairs(rows) do
+    if r.crate and (not cheapest or r.crate < cheapest) then cheapest = r.crate end
+  end
+  return G.Writs.ReceiptPer(rows[1] and rows[1].per, cheapest), rows[1], cheapest
+end
+
 function G.StartScan()
   if not AHOpen() then
     Print("Open the auction house")
