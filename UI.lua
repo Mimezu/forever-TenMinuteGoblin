@@ -320,6 +320,12 @@ end
 function UI.Back(page)
   local previous = table.remove(page.stack)
   if previous then
+    -- a view that rebuilds itself comes back with today's numbers
+    if previous.rebuild then
+      local offset = previous.offset
+      previous = previous.rebuild()
+      previous.offset = offset
+    end
     page.view = previous
     page.offset = previous.offset or 0
     UI.Draw(page, true)
@@ -990,9 +996,7 @@ local function CrateModel(page, row)
     a = row.total and L.MoneyColor(row.total) or nil, aLabel = "Cost",
     b = row.per and L.MoneyColor(row.per) or nil, bLabel = "Per favor",
     onClick = function()
-      local list = {}
-      for _, b in ipairs(row.bundles) do table.insert(list, BundleModel(row, b)) end
-      UI.Show(page, { title = row.name, rows = list, right = row.favor .. " favor" }, true)
+      UI.Show(page, UI.BundlesView(row.id), true)
       if G.AHOpen() and best then G.SearchAll({ CrateName(row), best.name }) end
     end,
     tip = row.total and ("Crate " .. L.Money(row.crate) .. "\n" .. best.qty .. " " .. best.name .. " " .. L.Money(best.cost)
@@ -1000,11 +1004,24 @@ local function CrateModel(page, row)
   }
 end
 
+-- Both lists rebuild from the prices on every refresh (a search's new price
+-- shows at once, the open crate included).
 function UI.CratesView(page)
+  page = page or pages.crates
   local rows = {}
   for _, row in ipairs(G.CrateRows()) do table.insert(rows, CrateModel(page, row)) end
   local empty, action = ScanEmpty("No crate prices")
-  return { title = "Crates", rows = rows, right = P.SourceText(), empty = empty, action = action }
+  return { title = "Crates", rows = rows, right = P.SourceText(), empty = empty, action = action,
+    rebuild = function() return UI.CratesView(page) end }
+end
+
+function UI.BundlesView(crateID)
+  local row
+  for _, r in ipairs(G.CrateRows()) do if r.id == crateID then row = r end end
+  local list = {}
+  for _, b in ipairs(row and row.bundles or {}) do table.insert(list, BundleModel(row, b)) end
+  return { title = row and row.name or "Crate", rows = list, right = row and (row.favor .. " favor") or nil,
+    rebuild = function() return UI.BundlesView(crateID) end }
 end
 
 local VIEWS = { today = UI.TodayView, deals = UI.DealsView, vendor = UI.VendorView, ledger = UI.LedgerView, money = UI.MoneyView, crates = UI.CratesView }
@@ -1013,8 +1030,9 @@ function UI.Refresh()
   if not (window and window:IsShown() and current) then return end
   local page = pages[current]
   if #page.stack > 0 then
-    -- a sub-list stays; only its numbers refresh on the next open
-    UI.Draw(page)
+    -- a sub-list stays; one that rebuilds itself (Crates) follows the prices
+    -- now, the others refresh their numbers on the next open
+    if page.view and page.view.rebuild then UI.Show(page, page.view.rebuild()) else UI.Draw(page) end
     return
   end
   UI.Show(page, VIEWS[current](page))
