@@ -897,9 +897,10 @@ function UI.MoneyView(page)
       b = posts.rate and (math.floor(posts.rate * 100 + 0.5) .. "%") or "?", bLabel = "Sell rate" })
   end
   UI.MoneyBars(page, sum, today)
-  UI.CharFilter(page)
+  -- the title names whose money this is (with more than one character)
+  local who = UI.CharFilter(page)
   local rate = G.SessionRate()
-  local title = "Money"
+  local title = who or "Money"
   if #rows > 0 then
     title = title .. "  \194\183  Net " .. L.Gain(sum.net)
     if rate then title = title .. "  \194\183  " .. L.Gain(rate) .. "/h" end
@@ -908,16 +909,17 @@ function UI.MoneyView(page)
   return { title = title, rows = rows, empty = "Nothing yet" }
 end
 
--- All / one character, when there is more than one.
+-- All characters / one, when there is more than one. Returns the name shown
+-- (nil with one character).
 function UI.CharFilter(page)
   local chars = G.Chars()
   if not page.charButton then
-    page.charButton = S.NewButton(page, "All", nil, nil, 120, nil, 12, 26)
+    page.charButton = S.NewButton(page, "All characters", nil, nil, 130, nil, 12, 26)
     page.charButton:SetPoint("LEFT", page.periods.buttons[#page.periods.buttons], "RIGHT", 8, 0)
     table.insert(page.extras, page.charButton)
   end
   page.charButton:SetShown(#chars > 1)
-  local label = "All"
+  local label = "All characters"
   for _, c in ipairs(chars) do if c.key == page.char then label = c.name end end
   page.charButton.label:SetText(label)
   page.charButton:SetScript("OnClick", function()
@@ -927,6 +929,7 @@ function UI.CharFilter(page)
     page.char = nextChar and nextChar.key or nil
     UI.Refresh()
   end)
+  return #chars > 1 and label or nil
 end
 
 -- A small bar per day under the list: green up, red down.
@@ -1150,7 +1153,7 @@ local function Build()
   pages.today.mode = ModeControl(pages.today)
   pages.today.extras = {}
   for _, b in ipairs(pages.today.mode.buttons) do table.insert(pages.today.extras, b) end
-  pages.money.periods = S.Segments(pages.money, { "Today", "Week", "Month", "All" }, 10, -(H - 32), 320, 26, function(index)
+  pages.money.periods = S.Segments(pages.money, { "Today", "Week", "Month", "All time" }, 10, -(H - 32), 320, 26, function(index)
     pages.money.period = M.PERIODS[index]
     UI.Refresh()
   end)
