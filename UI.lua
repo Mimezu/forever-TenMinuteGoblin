@@ -505,7 +505,12 @@ local function RecipeModel(r)
   return {
     icon = r.icon or ItemIcon(r.out), name = name, sub = sub, word = word, wordColor = color,
     b = r.profit and L.RoundGain(r.profit) or nil, bLabel = "Profit", bColor = r.profit and (r.profit > 0 and S.GREEN or S.RED) or S.WHITE,
-    onClick = Open(G.ItemName(r.out)), tip = tip,
+    -- a click puts its mats in Mastercraft's tracker; at the house it still searches the item
+    onClick = function()
+      local tracked = G.TrackCraft(r.recipe)
+      if G.AHOpen() or not tracked then G.Search(G.ItemName(r.out)) end
+    end,
+    tip = tip .. (_G.MastercraftDB and "\n|cff808080Click: track mats|r" or ""),
   }
 end
 

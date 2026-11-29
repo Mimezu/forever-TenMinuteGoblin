@@ -323,6 +323,39 @@ function G.Search(name)
   return pcall(api.MultiSearchExact, P.ID, { name })
 end
 
+-- A craft into Mastercraft's item tracker, the way Mastercraft's own Track
+-- adds a recipe: its materials as one group named after the recipe (per
+-- craft, one craft; the tracker's stepper sets more), the same recipe again
+-- replacing its group. Mastercraft's saved table holds the list and its
+-- tracker window (MastercraftGoals) reads it; nothing of Mastercraft is
+-- changed. Returns true when it was added.
+local function GroupBase(name) return (name:gsub("^%d+x ", "")) end
+
+function G.TrackCraft(recipe)
+  local mc, guid = _G.MastercraftDB, UnitGUID and UnitGUID("player")
+  if type(mc) ~= "table" or not guid or type(recipe) ~= "table" or type(recipe.name) ~= "string" or type(recipe.r) ~= "table" then return false end
+  local mats = {}
+  for _, m in ipairs(recipe.r) do
+    if m.id and (m.q or 0) > 0 then table.insert(mats, { id = m.id, want = m.q, group = recipe.name, per = m.q, crafts = 1 }) end
+  end
+  if #mats == 0 then return false end
+  mc.goals = mc.goals or {}
+  mc.goals[guid] = mc.goals[guid] or {}
+  local list, base = mc.goals[guid], GroupBase(recipe.name)
+  for i = #list, 1, -1 do
+    if type(list[i].group) == "string" and GroupBase(list[i].group) == base then table.remove(list, i) end
+  end
+  for _, g in ipairs(mats) do table.insert(list, g) end
+  local win = _G.MastercraftGoals
+  if win and win:IsShown() and win.Refresh then
+    win:Refresh()
+  elseif SlashCmdList and SlashCmdList.MASTERCRAFT then
+    SlashCmdList.MASTERCRAFT("track")                -- opens the tracker (shut, so the toggle opens it)
+  end
+  Print("Tracking " .. recipe.name)
+  return true
+end
+
 function G.StartScan()
   if not AHOpen() then
     Print("Open the auction house")
