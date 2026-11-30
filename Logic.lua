@@ -2333,6 +2333,29 @@ end
 -- One merchant press: up to `limit` unlocked stacks of the items to sell, the
 -- most valuable first. slots = { { bag, slot, id, count, locked, value } },
 -- sell[id] = true. Returns picked, their copper, stacks left after.
+-- Profession tools and keepers the merchant press never sells.
+L.TOOLS = {
+  [2901] = true,  -- Mining Pick
+  [5956] = true,  -- Blacksmith Hammer
+  [6219] = true,  -- Arclight Spanner
+  [7005] = true,  -- Skinning Knife
+  [4471] = true,  -- Flint and Tinder
+  [6256] = true,  -- Fishing Pole
+  [6365] = true,  -- Strong Fishing Pole
+  [6366] = true,  -- Darkwood Fishing Pole
+  [6367] = true,  -- Big Iron Fishing Pole
+  [12225] = true, -- Blump Family Fishing Pole
+  [19022] = true, -- Nat Pagle's Extreme Angler FC-5000
+  [19970] = true, -- Arcanite Fishing Pole
+  [6218] = true,  -- Runed Copper Rod
+  [6339] = true,  -- Runed Silver Rod
+  [11130] = true, -- Runed Golden Rod
+  [11145] = true, -- Runed Truesilver Rod
+  [16207] = true, -- Runed Arcanite Rod
+  [9149] = true,  -- Philosopher's Stone
+  [6948] = true,  -- Hearthstone
+}
+
 function L.VendorBatch(slots, sell, limit)
   limit = limit or L.VENDOR_BATCH
   local candidates = {}

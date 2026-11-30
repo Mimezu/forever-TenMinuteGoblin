@@ -1120,6 +1120,7 @@ local picked, total, left = L.VendorBatch(slots, { [5] = true })
 eq(#picked, 12, "12 stacks a press (the buyback tab)"); eq(picked[1].value, 114, "the most valuable first")
 eq(left, 2, "two stacks for the next press"); eq(total, 12 * 100 + (3 + 4 + 5 + 6 + 7 + 8 + 9 + 10 + 11 + 12 + 13 + 14), "their copper")
 eq(#L.VendorBatch(slots, { [7] = true }), 0, "nothing of the vendor word: nothing sold")
+eq(L.TOOLS[2901] and L.TOOLS[6256] and L.TOOLS[5956], true, "the Mining Pick, Fishing Pole and hammer are tools the press keeps")
 local mails = { { index = 1, money = 500, items = 0 }, { index = 2, money = 0, items = 2 }, { index = 3, money = 900, cod = 100, items = 1 },
   { index = 4, items = 0, money = 0 } }
 local mi, how = L.MailPick(mails, 5)

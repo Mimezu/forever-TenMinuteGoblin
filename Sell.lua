@@ -353,8 +353,10 @@ function Sell.VendorPick(plan)
   local slots = Slots()
   for _, s in ipairs(slots) do
     s.value = (G.SellPrice(s.id) or 0) * s.count
-    -- never his soulbound gear or an epic: those are his to sell by hand
-    if s.bound or (tonumber(s.quality) or 0) >= 4 then s.locked = true end
+    -- never his soulbound gear, an epic or a profession tool: those are his to sell by hand
+    if s.bound or (tonumber(s.quality) or 0) >= 4 or L.TOOLS[s.id] then s.locked = true end
+    -- the press sells only what the house prices under the vendor: no house price, no sale
+    if not (P.Now(tostring(s.id)) or P.Usual(tostring(s.id))) then s.locked = true end
   end
   return L.VendorBatch(slots, sell)
 end
