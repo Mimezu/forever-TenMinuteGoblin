@@ -45,12 +45,42 @@ nothing is listed. Hold under 75%. Between: Post only for fast sellers. Soulboun
 Items bought for a flip show "Flip · hold" until the sell call arrives. Cook / Smelt when
 a one-reagent recipe of any character turns the raw item into more net than selling raw.
 
-## Ledger
+## Craft (the old Ledger)
 
 Cost = reagents at vendor cost when a vendor sells them (Auctionator's cache; a vendor
-price over 5× the AH is not the real cost), else AH usual. Profit = product usual × made
-× 0.95 − cost. Make needs 10s and 15% margin and sell evidence; Wait otherwise; Skip at a
-loss or without a product price.
+price over 5× the AH is not the real cost), units he holds at market × 0.95, the rest
+bought for the **batch**, not one craft: with a fresh live tier (under 5 min) the listings
+are walked unit by unit (his own skipped; past the listing, the dearest + 30%); without one,
+usual × a depth markup of 10% per median listed quantity the batch eats, at most 30% (a thin
+item, 3 listed, costs a batch of 6 +20%; Mithril Bar, 400 listed, ~0%). A slot with
+alternatives takes the cheapest. The batch is what the house takes in three days (sold a day
+× 3, else fast 10 / slow 2, at most 10 crafts). The product is worth the best of the house
+after the cut (realised price), the vendor's price (the floor: vendor-only crafts are priced)
+and DE (an enchanter on the account with the skill). Make needs 10s and 15% margin and sell
+evidence; Wait otherwise; Skip at a loss.
+
+The analyser's craft signals win: `itemVerdicts[id].nocraft`, a low under `craftMinLow`, a
+region sale rate under `craftMinRate` (0.35) or under `craftMinSold` (2) a day turn a Make
+into Wait, and a craft call it marks Wait or Skip stays hidden whatever the live check. The
+addon never says Make where the analyser says Wait (crafting to sell lost money: 1 of 4).
+
+Buy below (after KorwinEconomy's break-even): the most a reagent may cost, the others at
+theirs, while the craft still makes 10s and 15%. Mastercraft's goals have no price field, so
+it stays in the tooltip and the profession window's line.
+
+**Level up**: for each of his professions, every recipe that still teaches (never a cooldown
+recipe), chance by colour (orange 1, yellow 0.75, green 0.25, grey 0; the analyser's
+`skillChance` wins), or Classic's (grey − skill) / (grey − yellow) when the client tells
+the levels (Forever does not, as far as seen; `maxTrivialLevel` is read if it ever does).
+Crafts = up to the next colour when known, else 5. Cost per point = (batch cost − what the
+products fetch) / crafts / chance; the house takes only what sells in three days, the rest
+and anything the analyser blocks go at the vendor. Cheapest first; a batch that pays says
+"+profit". A click tracks the batch: Mastercraft counts the bags itself, so each material
+wants the batch less what bank, mail and the other characters hold.
+
+The profession window's line sits on UIParent under the window, read by a getter four times a
+second while it is open: never parented into Blizzard's window, no hooks on it (KorwinEconomy
+parents its Pane into the SchematicForm and hooks Init; with the gamepad UI that is a taint risk).
 
 ## Money
 

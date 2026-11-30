@@ -2,7 +2,7 @@
 
 The contract is `PAD-NAV.md` (MimezuPad). One window is attached: **TenMinuteGoblinFrame** (`Pad.lua`). Nothing else is.
 
-## The window (Today, Sell, Buy, Ledger, Money, Crates, Writs)
+## The window (Today, Sell, Buy, Craft, Money, Crates, Writs)
 
 | Button | Does |
 |---|---|
@@ -12,7 +12,7 @@ The contract is `PAD-NAV.md` (MimezuPad). One window is attached: **TenMinuteGob
 | X | **Done** on a call row (the row's tick). Nothing elsewhere. |
 | Y, R3 | Not used (no row has a menu, a Default or a switch). |
 | L1 / R1 | Step the side tabs. Focus on the new page's first row. |
-| L2 / R2 | Today, Buy, Sell, Today's calls: jump to the next / previous section (scroll it to the top, focus its first row). Ledger: the profession. Money: the period (Today, Week, Month, All). Sub-lists: a page of 9 rows. |
+| L2 / R2 | Today, Buy, Sell, Today's calls: jump to the next / previous section (scroll it to the top, focus its first row). Craft: the profession. Money: the period (Today, Week, Month, All). Sub-lists: a page of 9 rows. |
 
 - First control: the first row (Today's Mode segments sit higher, top right, and would win the top-left rule). Sell at the house, the mailbox or a merchant: its first live press (Post, Collect, Sell), so A, A, A works the queue; the button never moves. Buy at the house: its press (Check, then Buy), so A, A buys the top row.
 - Out of the ring (`padSkip`): the side tabs (L1 / R1), the close button (B), the scroll thumb, section rows with no click (Do now, Holding, In, Out: labels).

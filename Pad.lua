@@ -68,7 +68,7 @@ function UI.AttachPad(window, pages, tabs)
   local function Buttons(page, key)
     if #page.stack > 0 then return nil end
     local shown, index = {}, nil
-    local list = key == "money" and page.periods and page.periods.buttons or key == "ledger" and page.extras or {}
+    local list = key == "money" and page.periods and page.periods.buttons or key == "craft" and page.extras or {}
     for _, b in ipairs(list) do
       if b:IsShown() then
         shown[#shown + 1] = b

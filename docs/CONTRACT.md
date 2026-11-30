@@ -45,10 +45,13 @@ TenMinuteGoblinDB = {
         [profession] = {            -- "Blacksmithing", "Cooking", "Mining" (Smelting) ...
           [recipeKey] = {           -- recipeID as a string, or "n:<name>" on the classic API
             name, icon, out = itemID, n = made per craft,
-            r = { { id = itemID, q = n }, ... }, t = captured,
+            r = { { id = itemID, q = n, alt = { itemID, ... } | nil }, ... }, t = captured,
+                                     -- alt: the slot's other reagents (0.14.0; the Craft page prices the cheapest)
             skill = true | nil,      -- still teaching (orange / yellow) when captured
             diff = 0..3 | nil,       -- relativeDifficulty at capture (0 orange, 1 yellow, 2 green, 3 grey)
             at = skill level at capture, cd = seconds of cooldown left at capture | nil,
+            cdr = true | nil,        -- a cooldown recipe (a day cooldown or charges seen), 0.14.0
+            grey = skill | nil,      -- the grey level, only if the client tells (retail maxTrivialLevel; not seen on Forever)
           },
         },
       },
@@ -144,6 +147,10 @@ TenMinuteGoblinData = {
   rules = { cut, minGain, minLot, lotSize, minDays, minQty, maxSpread, maxAge, buyRatio,
             vendorRatio, flipMinGain, merchantMinGain, craftMinProfit, craftMargin,
             holdBelow, postAbove, fastCoverage, buyBelow, minConf,
+            craftMinRate, craftMinSold,                        -- no Make under this region sale rate / sold a day (0.35 / 2)
+            skillChance = { orange, yellow, green, grey },     -- a skill point's chance by colour (fallback 1 / 0.75 / 0.25 / 0)
+            itemVerdicts = { [itemID] = { nocraft, craftMinLow, sellMax, vendor, nobuy } },
+                                                               -- nocraft: never Make; craftMinLow: Make only while the low is at it
             flipMinConf,                                       -- a live buy-to-flip needs this much confidence
                                                                -- (minConf is only the floor the analyser forecasts from); fallback 0.6
             deposit = { [2] = 0.05, [8] = 0.20, [24] = 0.60 },
@@ -195,7 +202,12 @@ TenMinuteGoblinData = {
   vendors = { [npcID] = { gain, items = { itemID, ... }, why, tier,
                           name, zone, map, x, y, item, itemName } },  -- the seller and its best item
   nobuy = { [itemID] = "reason" | { why } },               -- never a deal; the reason shows in the tooltip
-  -- Ledger: the product sells for `anchor` (realised sale), else min(live, level), else usual;
+  -- Craft (0.14.0, the old Ledger): batches (what the house takes in three days: perDay x 3, else
+  -- fast 10 / slow 2) priced on the live tiers, else usual x depth; the product is worth the best of
+  -- the house after the cut, the vendor and DE (an enchanter on the account); items[id].tsm.regionSale /
+  -- regionSold and rules.itemVerdicts block a Make (Wait); a craft call with signal Wait / Skip stays
+  -- hidden. Level up: per profession of his, the cheapest point (cost / chance), "+profit" when it pays.
+  -- The product sells for `anchor` (realised sale), else min(live, level), else usual;
   -- `perDay` (or sold / 7) is "Sells ~N/day". Rows show Make, Skill-up (a teaching recipe that
   -- costs <= rules.skillCost after selling), or a reason instead of Wait: Small gain, Thin
   -- margin, Slow seller, Unproven, Dead, Cost ?, Loss. Only Make and Skill-up show by default.
@@ -218,7 +230,7 @@ without it one buy spends at most a quarter of his gold.
 A buy call asks for qty minus what he can reach (bags, bank, mail of every character; not the
 house); at the house the live tiers of the open buy calls (SendSearchQuery per item, at most 20,
 throttle-aware) price and cap it ("Have 8", "12 listed under the max" in the tooltip). A merchant
-unit price he saw himself beats the vendor cache. Ledger Skill-up rows order orange, yellow, cheapest.
+unit price he saw himself beats the vendor cache. Craft Skill-up rows order orange, yellow, cheapest.
 `act` means the list's verb; missing `tier` means 1 (a visit is always at least tier 2). A visit
 row names what to buy (`name`/`id`, `qty`, `price`, or `items = { { id, name, qty, price } }`);
 several visit calls at one `npc` show as one row ("Buy 3 items at Hagrus"), Done closes them all.
@@ -232,7 +244,7 @@ post under the floor becomes "Hold X · Low today" when he holds it, else hides;
 the item in 14 days (his own posts, every character) a post says "Expired twice", never asks above
 the live low, and becomes a vendor call when the vendor pays about what the house would net; a buy hides when
 live > its max (qty capped by the units under it when known); a vendor call hides when the house
-now pays more; craft calls show only when the Ledger's live verdict is Make or Skill-up (gain =
+now pays more; craft calls show only when the Craft page's live verdict is Make or Skill-up (gain =
 live profit x qty). Re-priced rows carry a small "live" / age marker. Flip calls carry `sellAt` / `sellBy`, hold
 calls `sellAt` / `by`. Vendor, visit and learn calls carry `where = { npc, name, zone, mapId, x, y
 (0..100 or 0..1), faction, limited }` (and may carry `npc`); the row shows "Name · Zone 47, 61 ·
@@ -269,7 +281,7 @@ the units (bags, else what the house reported for the mail) against the plan.
 Live data wins while the auction house is open; otherwise the fresher of Auctionator's
 scan and `updated` wins (the data addon only under 3 h old). "Now" is per item: any
 Auctionator DB update (a full scan or a single Shopping search) stamps the items whose
-minimum moved, and that live minimum beats the data addon's `now` when newer. The Ledger
+minimum moved, and that live minimum beats the data addon's `now` when newer. The Craft page
 prices reagents at the live minimum (his own stock at live × 0.95, vendor reagents at the
 vendor) and the product at min(live now, `level`/`anchor`) × 0.95, and shows "Live" or the age.
 
@@ -277,7 +289,7 @@ vendor) and the product at min(live now, `level`/`anchor`) × 0.95, and shows "L
 
 - `VendorMark(npcID)` → nil or `{ gain, items, why }` (npcID number or string).
 - `OnMarksChanged(fn)`: fn() when prices, merchants or the mode change.
-- `Mode()` → 1 | 2 | 3. `ModeStep(±1)`. `Open(page)`, `Toggle(page)`: today, sell, buy, ledger, money (deals and vendor open buy).
+- `Mode()` → 1 | 2 | 3. `ModeStep(±1)`. `Open(page)`, `Toggle(page)`: today, sell, buy, craft, money (deals and vendor open buy, ledger opens craft).
 - `Tracker()`: redraw the on-screen call tracker. `ShowAgain(callId)`: a passed or delayed call back.
 - Key bindings (Bindings.xml, category AddOns): Goblin window, Mode up, Mode down, Call tracker.
   Bind them to the pad's bumpers for the mode.

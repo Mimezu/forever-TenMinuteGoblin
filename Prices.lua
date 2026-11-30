@@ -26,6 +26,8 @@ P.env = {
   -- the live listings read at the house (any search: his, Auctionator's, ours):
   -- tier(itemID) -> nil (no reading) or { low = lowest unit (nil when sold out), at = when }
   tier = function() return nil end,
+  -- a fresh live tier list (the Craft page walks it for a batch), or nil
+  freshTiers = function() return nil end,
 }
 
 local function call(fn, ...)
@@ -402,8 +404,23 @@ function P.Price(itemID)
   if not key then return nil end
   local level = P.Sells(key)
   local now, source, at = P.Now(key)
-  local item = P.DataItem(P.KeyItem(key) or key)
+  local id = P.KeyItem(key)
+  local item = P.DataItem(id or key)
+  local raw = P.env.data()
+  local verdicts = type(raw) == "table" and type(raw.rules) == "table" and type(raw.rules.itemVerdicts) == "table" and raw.rules.itemVerdicts or nil
+  local verdict = verdicts and (verdicts[id] or verdicts[tostring(id)]) or nil
+  verdict = type(verdict) == "table" and verdict or {}
+  local tsm = item and type(item.tsm) == "table" and item.tsm or {}
+  local stats = P.Stats(key)
   return {
+    -- the analyser's craft signals (rules.itemVerdicts, the item, its region figures)
+    nocraft = (verdict.nocraft or (item and item.nocraft)) and true or nil,
+    craftMinLow = tonumber(verdict.craftMinLow or (item and item.craftMinLow)),
+    regionSale = tonumber(item and item.regionSale or tsm.regionSale),
+    regionSold = tonumber(item and item.regionSold or tsm.regionSold),
+    -- how deep the house is: the median listed quantity, and a fresh live tier
+    listed = stats and stats.qty and stats.qty > 0 and stats.qty or nil,
+    tiers = call(P.env.freshTiers, id),
     ah = P.Usual(key),
     now = now,
     nowSource = source,

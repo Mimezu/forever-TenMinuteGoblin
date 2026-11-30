@@ -35,6 +35,10 @@ L.Rules = {
   flipShare = 0.25,      -- one live flip spends at most a quarter of the budget
   maxExpiries = 2,       -- this many expiries of an item: never ask more than the live low; vendor when he pays as much
   skillCost = 200,       -- a skill-up craft may cost up to 2s after selling the product
+  craftMinRate = 0.35,   -- the analyser's: no Make under this region sale rate
+  craftMinSold = 2,      -- or under this many sold a day in the region
+  -- a skill point's chance by the recipe's colour (the analyser's skillChance wins)
+  skillChance = { orange = 1, yellow = 0.75, green = 0.25, grey = 0 },
 }
 
 -- The analyser owns the thresholds (TenMinuteGoblinData.rules); the table
@@ -58,6 +62,12 @@ function L.RulesFrom(given)
         local rates = {}
         for h, r in pairs(v) do if tonumber(h) and tonumber(r) then rates[tonumber(h)] = tonumber(r) end end
         if next(rates) then rules.deposit = rates end
+      elseif k == "skillChance" and type(v) == "table" then
+        local chance = {}
+        for colour, c in pairs(L.Rules.skillChance) do chance[colour] = tonumber(v[colour]) or c end
+        rules.skillChance = chance
+      elseif k == "itemVerdicts" and type(v) == "table" then
+        rules.itemVerdicts = v           -- [itemID] = { nocraft, craftMinLow, sellMax, vendor, nobuy }
       end
     end
   end
@@ -664,24 +674,125 @@ function L.VendorMark(items, rules)
 end
 
 ---------------------------------------------------------------------------
--- Smith Ledger
+-- Craft (the old Smith Ledger): recipe profit, batches, skill-ups
 ---------------------------------------------------------------------------
 
--- recipe = { out = itemID, n = made per craft, r = { { id = itemID, q = n }, ... } }
--- price(id) -> { ah = usual|nil, vendor = cost|nil, sells = level|nil }
--- Returns { cost, sells, profit, signal = "Make"|"Wait"|"Skip", incomplete }.
--- recipe = { out = itemID, n = made per craft, r = { { id = itemID, q = n }, ... } }
--- price(id) -> { ah = usual|nil, now = live minimum|nil, level = the
---   analyser's usual|nil, vendor = cost|nil, sells = level|nil, liveAt }
--- stock(id) -> units he holds (optional).
--- Cost = what he would pay now: a vendor reagent at the vendor, units he
--- holds at what they would fetch (live × 0.95), the rest at the live
--- minimum (else usual). Product = min(live now, the analyser's level), else
--- usual; × made × 0.95. Returns { cost, sells, profit, signal = "Make" |
--- "Wait" | "Skip", incomplete, liveAt (the oldest live price used) }.
-function L.RecipeProfit(recipe, price, rules, stock)
+-- Depth: a batch bought without a fresh live tier pays the usual price plus
+-- 10% for each whole "listing" it eats (units over the median listed
+-- quantity), at most +30%; a thin item (3 listed) costs a batch of 6 +20%.
+-- With a fresh tier the listings are walked unit by unit; units past the
+-- listing cost the dearest seen +30%.
+L.DEPTH_STEP, L.DEPTH_MAX = 0.10, 0.30
+function L.DepthMarkup(units, listed)
+  if type(listed) ~= "number" or listed <= 0 or type(units) ~= "number" or units <= 0 then return 1 end
+  return 1 + math.min(L.DEPTH_MAX, L.DEPTH_STEP * units / listed)
+end
+
+-- Buying `units` of a reagent: total copper, source ("live" | "usual").
+-- p = { now, ah, tiers = a fresh live tier list | nil, listed = median listed qty | nil }
+function L.BatchCost(units, p)
+  if type(units) ~= "number" or units <= 0 then return 0, nil end
+  local market = p.now or p.ah
+  if type(p.tiers) == "table" and #p.tiers > 0 then
+    local got, cost, last = 0, 0, nil
+    for _, t in ipairs(p.tiers) do
+      local avail = (t.qty or 1) - (t.own or 0) -- his own units are not for sale to him
+      if avail > 0 and type(t.unit) == "number" then
+        local take = math.min(avail, units - got)
+        got, cost, last = got + take, cost + take * t.unit, t.unit
+        if got >= units then break end
+      end
+    end
+    if got < units then
+      cost = cost + (units - got) * math.max(last or 0, market or 0) * (1 + L.DEPTH_MAX)
+    end
+    return cost, "live"
+  end
+  if not market then return nil, nil end
+  return units * market * L.DepthMarkup(units, p.listed), "usual"
+end
+
+-- The analyser's craft signals on a product priced at the house: why it is
+-- no Make (nocraft, a low under craftMinLow, a region sale rate under
+-- craftMinRate, under craftMinSold a day), or nil. p: P.Price's table.
+function L.CraftBlock(p, value, rules)
   rules = rules or L.Rules
-  local cost, incomplete = 0, false
+  if type(p) ~= "table" then return nil end
+  if p.nocraft then return "No craft" end
+  local low = p.now or value
+  if type(p.craftMinLow) == "number" and type(low) == "number" and low < p.craftMinLow then return "Low today" end
+  if type(p.regionSale) == "number" and p.regionSale < (rules.craftMinRate or L.Rules.craftMinRate) then return "Slow seller" end
+  if type(p.regionSold) == "number" and p.regionSold < (rules.craftMinSold or L.Rules.craftMinSold) then return "Slow seller" end
+  return nil
+end
+
+-- Units of a product the house takes in about three days: sold a day x 3,
+-- else fast 10 / slow 2; nothing for a dead, unproven or blocked product
+-- (it is worth its vendor price then).
+L.SELL_DAYS, L.BATCH_MAX = 3, 10
+function L.Sellable(p, rules)
+  if type(p) ~= "table" or p.speed == "dead" or L.CraftBlock(p, nil, rules) then return 0 end
+  if type(p.perDay) == "number" and p.perDay > 0 then return math.max(1, math.floor(p.perDay * L.SELL_DAYS)) end
+  if p.sells == "fast" then return 10 elseif p.sells == "slow" then return 2 end
+  return 0
+end
+
+-- Crafts in a batch for sale: what the house takes, 1 to 10.
+function L.CraftBatch(made, sellable)
+  made = math.max(1, tonumber(made) or 1)
+  return math.max(1, math.min(L.BATCH_MAX, math.floor((tonumber(sellable) or 0) / made)))
+end
+
+-- One reagent slot: the cheapest of its alternatives (KorwinEconomy's
+-- CheapestReagent idea, MIT, Copyright (c) 2026 handmade0octopus) for
+-- `units` units: a vendor reagent at the vendor, units he holds at what they
+-- would fetch (market x cut), the rest at the batch price.
+local function SlotCost(ids, units, price, stock)
+  local best
+  for _, id in ipairs(ids) do
+    local p = price(id) or {}
+    local market = p.now or p.ah
+    local vendor = p.vendor
+    -- Auctionator's rule: a vendor price far above the AH is not the real cost.
+    if market and (vendor == nil or vendor > 5 * market) then vendor = nil end
+    local c
+    if vendor then
+      c = { id = id, cost = vendor * units, held = 0, buy = units, unit = vendor, source = "vendor", p = p }
+    elseif market then
+      local held = stock and math.min(units, math.max(0, tonumber(stock(id)) or 0)) or 0
+      local bought, source = L.BatchCost(units - held, p)
+      c = { id = id, cost = held * market * L.AH_CUT + (bought or 0), held = held, buy = units - held,
+        unit = (units - held) > 0 and bought / (units - held) or market, source = source or "held", p = p }
+    end
+    if c and (best == nil or c.cost < best.cost) then best = c end
+  end
+  return best
+end
+
+-- recipe = { out = itemID, n = made per craft, r = { { id, q, alt = { other ids } }, ... } }
+-- price(id) -> { ah = usual, now = live minimum, level = the analyser's usual,
+--   anchor, vendor = cost, sells, speed, perDay, sellPrice, liveAt, tiers,
+--   listed, nocraft, craftMinLow, regionSale, regionSold }
+-- stock(id) -> units he holds (optional).
+-- opts (optional): n = crafts in the batch (1; batch = true: what the house
+--   takes in three days, L.CraftBatch), sellable = units the house
+--   takes (the rest go at the vendor or DE; nil = all), de(itemID) -> one
+--   disenchanted, net (nil unless an enchanter on the account can).
+-- Cost = what he would pay now for the batch, per craft. The product is
+-- worth the best of the house after the cut (its realised price: anchor,
+-- else min(live, level), else usual), the vendor and DE. Returns { cost
+-- (per craft), sells (gross per craft at the house), unit, net (per craft),
+-- via = "ah" | "vendor" | "de", profit (per craft), signal = "Make" |
+-- "Skill-up" | "Wait" | "Skip", reason, incomplete, liveAt, crafts, mats = { {
+-- id, q, need, held, buy, unit, source, max (buy below) } }, picks }.
+function L.RecipeProfit(recipe, price, rules, stock, opts)
+  rules = rules or L.Rules
+  opts = opts or {}
+  local out = price(recipe.out) or {}
+  local made = recipe.n or 1
+  local n = math.max(1, math.floor(tonumber(opts.n) or 1))
+  if opts.batch then n = L.CraftBatch(made, L.Sellable(out, rules)) end
+  local total, incomplete = 0, false
   local liveAt, anyLive = nil, false
   local function touch(p)
     if p and p.now and p.liveAt then
@@ -689,28 +800,25 @@ function L.RecipeProfit(recipe, price, rules, stock)
       if liveAt == nil or p.liveAt < liveAt then liveAt = p.liveAt end
     end
   end
-  for _, reagent in ipairs(recipe.r or {}) do
-    local p = price(reagent.id) or {}
+  local mats, picks = {}, {}
+  for i, reagent in ipairs(recipe.r or {}) do
     local q = reagent.q or 1
-    local market = p.now or p.ah
-    local unit = p.vendor
-    -- Auctionator's rule: a vendor price far above the AH is not the real cost.
-    if market and (unit == nil or unit > 5 * market) then
-      unit = nil
-    end
-    if unit then
-      cost = cost + unit * q
-    elseif market == nil then
-      incomplete = true
+    local ids = { reagent.id }
+    for _, alt in ipairs(type(reagent.alt) == "table" and reagent.alt or {}) do table.insert(ids, alt) end
+    local c = SlotCost(ids, q * n, price, stock)
+    if c then
+      if c.source ~= "vendor" then touch(c.p) end
+      total = total + c.cost
+      picks[i] = c.id
+      table.insert(mats, { id = c.id, q = q, need = q * n, held = c.held, buy = c.buy, unit = c.unit, source = c.source, cost = c.cost / n })
     else
-      touch(p)
-      local held = stock and math.min(q, math.max(0, tonumber(stock(reagent.id)) or 0)) or 0
-      cost = cost + held * market * L.AH_CUT + (q - held) * market
+      incomplete = true
+      picks[i] = reagent.id
+      table.insert(mats, { id = reagent.id, q = q, need = q * n })
     end
   end
-  local out = price(recipe.out) or {}
-  local made = recipe.n or 1
-  local result = { cost = cost, incomplete = incomplete, sellsLevel = out.sells, perDay = out.perDay }
+  local cost = total / n
+  local result = { cost = cost, incomplete = incomplete, sellsLevel = out.sells, perDay = out.perDay, crafts = n, mats = mats, picks = picks }
   -- the product sells for what it really fetches: the analyser's realised
   -- sale price (anchor), else the lower of live and its level, else usual
   local value = out.anchor
@@ -719,40 +827,213 @@ function L.RecipeProfit(recipe, price, rules, stock)
     if out.level and (value == nil or out.level < value) then value = out.level end
     value = value or out.ah
   end
-  if not value then
+  -- the vendor's price is the floor, DE beats both when it pays more (KorwinEconomy's vendor revenue)
+  local vendor = type(out.sellPrice) == "number" and out.sellPrice > 0 and out.sellPrice or nil
+  local de = opts.de and opts.de(recipe.out) or nil
+  local ahNet = value and value * L.AH_CUT or nil
+  local unitNet, via = ahNet, "ah"
+  if vendor and (unitNet == nil or vendor >= unitNet) then unitNet, via = vendor, "vendor" end
+  if de and (unitNet == nil or de > unitNet) then unitNet, via = de, "de" end
+  if not unitNet then
     result.signal, result.reason = "Skip", "No price"
     return result
   end
-  touch(out)
+  if via == "ah" then touch(out) end
   result.liveAt = anyLive and liveAt or nil
   result.unit = value
-  result.sells = value * made
-  result.profit = result.sells * L.AH_CUT - cost
+  result.via = via
+  result.sells = value and value * made or nil
+  local units = made * n
+  local net = units * unitNet
+  if via == "ah" and type(opts.sellable) == "number" and units > opts.sellable then
+    -- what the house will not take this week goes at the vendor (or DE)
+    net = math.max(0, opts.sellable) * unitNet + (units - math.max(0, opts.sellable)) * math.max(vendor or 0, de or 0)
+  end
+  result.net = net / n
+  result.profit = result.net - cost
+  -- buy below: the most a reagent may cost (each, the others at theirs)
+  -- while the craft still makes (craftMinProfit and craftMargin); after
+  -- KorwinEconomy's break-even per reagent, at our own bar
+  if not incomplete then
+    for _, m in ipairs(mats) do
+      if m.source ~= "vendor" then
+        local others = cost - (m.cost or 0)
+        local byProfit = (result.net - others - rules.craftMinProfit) / m.q
+        local byMargin = (result.net / (1 + rules.craftMargin) - others) / m.q
+        m.max = math.max(0, math.floor(math.min(byProfit, byMargin)))
+      end
+    end
+  end
+  -- the evidence it sells: the vendor and DE always buy; the house needs a word
+  local sells = (via == "ah") and out.sells or "fast"
+  local block = via == "ah" and L.CraftBlock(out, value, rules) or nil
+  local makes = result.profit >= rules.craftMinProfit and result.profit >= cost * rules.craftMargin
   -- a skill-up: the recipe still teaches (optimal / medium) and the craft
   -- costs him about nothing after selling the product
   local skillUp = recipe.skill == true and not incomplete and result.profit >= -(rules.skillCost or 200)
   if incomplete then
     result.signal, result.reason = "Wait", "Cost ?"
-  elseif skillUp and not (result.profit >= rules.craftMinProfit and result.profit >= cost * rules.craftMargin and out.sells ~= nil) then
+  elseif skillUp and not (makes and sells ~= nil and not block) then
     result.signal, result.reason = "Skill-up", "Skill-up"
   elseif result.profit <= 0 then
     result.signal, result.reason = "Skip", "Loss"
-  elseif out.sells == nil or out.speed == "dead" then
+  elseif via == "ah" and (out.sells == nil or out.speed == "dead") then
     result.signal, result.reason = "Wait", out.speed == "dead" and "Dead" or "Unproven"
-  elseif out.sells == "slow" then
-    if result.profit >= rules.craftMinProfit and result.profit >= cost * rules.craftMargin then
-      result.signal, result.reason = "Make", "Slow seller"
-    else
-      result.signal, result.reason = "Wait", "Slow seller"
-    end
+  elseif not makes and sells == "slow" then
+    result.signal, result.reason = "Wait", "Slow seller"
   elseif result.profit < rules.craftMinProfit then
     result.signal, result.reason = "Wait", "Small gain"
   elseif result.profit < cost * rules.craftMargin then
     result.signal, result.reason = "Wait", "Thin margin"
+  elseif block then
+    result.signal, result.reason = "Wait", block       -- the analyser says no: never more eager than it
   else
-    result.signal, result.reason = "Make", nil
+    result.signal = "Make"
+    result.reason = (via == "vendor" and "Vendor") or (via == "de" and "DE") or (sells == "slow" and "Slow seller") or nil
   end
   return result
+end
+
+-- Skill-ups ------------------------------------------------------------------
+
+L.COLOURS = { [0] = "orange", [1] = "yellow", [2] = "green", [3] = "grey" }
+
+-- A skill point's chance: from the recipe's yellow and grey levels when known
+-- (Classic: 1 under yellow, (grey - skill) / (grey - yellow) up to grey, 0
+-- from grey), else by its colour (diff 0..3: rules.skillChance).
+function L.SkillChance(diff, rules, skill, yellow, grey)
+  if type(skill) == "number" and type(yellow) == "number" and type(grey) == "number" and grey > yellow then
+    if skill >= grey then return 0 end
+    if skill < yellow then return 1 end
+    return (grey - skill) / (grey - yellow)
+  end
+  local colour = L.COLOURS[diff]
+  if not colour then return nil end
+  local given = rules and rules.skillChance
+  return (type(given) == "table" and tonumber(given[colour])) or L.Rules.skillChance[colour]
+end
+
+-- Crafts up to the recipe's next colour (orange -> yellow -> green from
+-- (yellow + grey) / 2 -> grey) when its levels are known, the expected
+-- crafts summed point by point; else 5. At most 40.
+L.LEVEL_CRAFTS, L.LEVEL_MAX = 5, 40
+function L.SkillCrafts(diff, skill, yellow, grey, chance, rules)
+  if type(skill) ~= "number" then return L.LEVEL_CRAFTS end
+  local target
+  if type(yellow) == "number" and type(grey) == "number" and grey > yellow then
+    local green = math.floor((yellow + grey) / 2)
+    target = (skill < yellow and yellow) or (skill < green and green) or grey
+    local crafts = 0
+    for s = skill, target - 1 do
+      local c = L.SkillChance(nil, rules, s, yellow, grey)
+      if not c or c <= 0 then break end
+      crafts = crafts + 1 / c
+    end
+    return math.max(1, math.min(L.LEVEL_MAX, math.ceil(crafts - 1e-9)))
+  end
+  if diff == 2 and type(grey) == "number" and grey > skill and chance and chance > 0 then
+    return math.max(1, math.min(L.LEVEL_MAX, math.ceil((grey - skill) / chance - 1e-9)))
+  end
+  return L.LEVEL_CRAFTS
+end
+
+-- A recipe with a cooldown: seen on one at capture, or known by name.
+L.COOLDOWN_NAMES = { "^Transmute", "^Mooncloth$" }
+function L.CooldownRecipe(recipe)
+  if type(recipe) ~= "table" then return false end
+  if recipe.cd or recipe.cdr then return true end
+  for _, pattern in ipairs(L.COOLDOWN_NAMES) do
+    if type(recipe.name) == "string" and recipe.name:find(pattern) then return true end
+  end
+  return false
+end
+
+-- Seconds of cooldown left now (from the capture), or nil.
+function L.CooldownLeft(recipe, now)
+  if type(recipe) ~= "table" or type(recipe.cd) ~= "number" or type(recipe.t) ~= "number" then return nil end
+  local left = recipe.cd - ((now or recipe.t) - recipe.t)
+  return left > 0 and left or nil
+end
+
+-- "CD" or "CD 12h" for a cooldown recipe, nil otherwise.
+function L.CooldownTag(recipe, now)
+  if not L.CooldownRecipe(recipe) then return nil end
+  local left = L.CooldownLeft(recipe, now)
+  return left and ("CD " .. L.AgeText(left)) or "CD"
+end
+
+-- The cheapest next skill point of one profession: every recipe of his that
+-- still teaches (never a cooldown one), N crafts to its next colour (else 5),
+-- the batch at batch prices less what the products fetch (the house takes
+-- `sellable` units, the rest go at the vendor), over the chance. Returns the
+-- rows cheapest first: { key, recipe, name, n, chance, diff, perPoint
+-- (copper, < 0 = it pays), profit (whole batch), pays, result }.
+-- book: { [key] = recipe }; opts: { now, de, sellable(price) }.
+function L.LevelUp(book, skill, price, rules, stock, opts)
+  rules = rules or L.Rules
+  opts = opts or {}
+  local rows = {}
+  for key, recipe in pairs(book or {}) do
+    if type(recipe) == "table" and recipe.out and not L.CooldownRecipe(recipe) then
+      local chance = L.SkillChance(recipe.diff, rules, skill, recipe.yellow, recipe.grey)
+      if chance and chance > 0 then
+        local n = L.SkillCrafts(recipe.diff, skill, recipe.yellow, recipe.grey, chance, rules)
+        local out = price(recipe.out) or {}
+        local r = L.RecipeProfit(recipe, price, rules, stock, { n = n, de = opts.de, sellable = L.Sellable(out, rules) })
+        -- a product with no price at all still levels: it is worth nothing
+        local profit = r.profit or ((not r.incomplete and r.reason == "No price") and -r.cost or nil)
+        if not r.incomplete and profit then
+          table.insert(rows, { key = key, recipe = recipe, name = recipe.name, n = n, chance = chance, diff = recipe.diff,
+            perPoint = -profit / chance, profit = profit * n, pays = profit >= 0, result = r })
+        end
+      end
+    end
+  end
+  table.sort(rows, function(a, b)
+    if a.perPoint ~= b.perPoint then return a.perPoint < b.perPoint end
+    if a.chance ~= b.chance then return a.chance > b.chance end
+    return (a.name or "") < (b.name or "")
+  end)
+  return rows
+end
+
+-- Mastercraft's tracker counts the bags itself: a batch wants each reagent
+-- (the slot's chosen one) less what the rest of the account holds (bank,
+-- mail, other characters). Returns { { id, want, per } } of what is left to
+-- get; an empty list when the account holds it all.
+function L.TrackWants(reagents, crafts, picks, elsewhere)
+  local list = {}
+  crafts = math.max(1, math.floor(tonumber(crafts) or 1))
+  for i, m in ipairs(reagents or {}) do
+    local id = (picks and picks[i]) or m.id
+    if id and (m.q or 0) > 0 then
+      local want = m.q * crafts - math.max(0, tonumber(elsewhere and elsewhere(id)) or 0)
+      if want > 0 then table.insert(list, { id = id, want = want, per = m.q }) end
+    end
+  end
+  return list
+end
+
+-- The reagent bought at the house whose price matters most (the biggest
+-- share of the cost), for "buy below 9s": the mat, or nil.
+function L.BuyBelowMat(result)
+  local best
+  for _, m in ipairs(result and result.mats or {}) do
+    if m.max and m.source ~= "vendor" and (best == nil or (m.cost or 0) > (best.cost or 0)) then best = m end
+  end
+  return best
+end
+
+-- The profession window's line: "Make · +45s · buy below 9s" (few words).
+function L.CraftLine(result, cdTag)
+  if type(result) ~= "table" or not result.signal then return nil end
+  local parts = { result.signal }
+  if result.reason and result.reason ~= result.signal then table.insert(parts, result.reason) end
+  if result.profit and not result.incomplete then table.insert(parts, L.RoundGain(result.profit)) end
+  local mat = L.BuyBelowMat(result)
+  if mat then table.insert(parts, mat.max > 0 and ("buy below " .. L.RoundMoney(mat.max)) or "buy: never") end
+  if cdTag then table.insert(parts, cdTag) end
+  return table.concat(parts, " \194\183 ")
 end
 
 -- The rows worth an action: Make and Skill-up. Returns kept, hidden count.
@@ -1247,9 +1528,10 @@ function L.FarmIcon(call)
   return "Interface\\Icons\\INV_Pick_02"
 end
 
--- The analyser's craft calls pass the Ledger's live check: the recipe row
+-- The analyser's craft calls pass the Craft page's live check: the recipe row
 -- for the product (ledgerRows from the live recipe profit) must say Make or
--- Skill-up; the call's gain becomes the live profit over its quantity.
+-- Skill-up, and the analyser's own signal must not be Wait or Skip; the
+-- call's gain becomes the live profit over its quantity.
 -- Returns kept, hidden count. Calls that are not crafts pass untouched.
 function L.CraftCheck(calls, ledgerRows)
   local byOut, byKey = {}, {}
@@ -1261,7 +1543,9 @@ function L.CraftCheck(calls, ledgerRows)
   for _, call in ipairs(calls or {}) do
     if call.act == "craft" and call.done == nil then
       local row = (call.recipe and byKey[tostring(call.recipe)]) or (call.id and byOut[call.id])
-      if row and (row.signal == "Make" or row.signal == "Skill-up") then
+      -- the analyser's own Wait / Skip stands (0.14.0): the live check only ever takes away
+      local analyserNo = call.signal == "Wait" or call.signal == "Skip"
+      if row and not analyserNo and (row.signal == "Make" or row.signal == "Skill-up") then
         call.gain = (row.profit or 0) * ((type(call.qty) == "number" and call.qty > 0) and call.qty or 1)
         call.verdict = row.signal
         table.insert(kept, call)

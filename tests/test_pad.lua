@@ -59,9 +59,9 @@ money.periods = { buttons = {}, index = 1 }
 local function Pick(buttons, i) for j, b in ipairs(buttons) do b.selected = j == i end end
 for i = 1, 4 do money.periods.buttons[i] = Frame(money); money.periods.buttons[i].onClick = function() Pick(money.periods.buttons, i) end end
 Pick(money.periods.buttons, 1)
-local ledger = Page("ledger", "rrrrrrrrrrrrrr")
+local ledger = Page("craft", "rrrrrrrrrrrrrr")
 ledger.extras = { Frame(ledger) }
-UI.PAGES[#UI.PAGES + 1] = { key = "ledger" }
+UI.PAGES[#UI.PAGES + 1] = { key = "craft" }
 UI.Draw(today); UI.Draw(deals); UI.Draw(money); UI.Draw(ledger)
 
 local opts
@@ -129,8 +129,8 @@ opts.groups(-1)
 eq(money.periods.buttons[4].selected, true, "the period wraps back")
 eq(opts.words().PADTRIGGERS, "Groups", "Money: the periods are its groups")
 
--- Ledger with one profession: its long list pages
-current = "ledger"
+-- Craft with one profession: its long list pages
+current = "craft"
 pad:Set(ledger.rows[1])
 eq(opts.hasGroups(), true, "one profession, a long list: pages")
 eq(opts.words().PADTRIGGERS, "Pages", "the word: Pages")
@@ -145,7 +145,7 @@ eq(opts.back(), true, "B in a sub-list: up")
 eq(opts.back(), false, "B at the top: close")
 
 -- L1 / R1 wrap
-current = "today"; opts.tabs(-1); eq(current, "ledger", "L1 wraps to the last tab")
+current = "today"; opts.tabs(-1); eq(current, "craft", "L1 wraps to the last tab")
 
 -- onActive: the version text steps aside
 opts.onActive(true); eq(window.version.shown, false, "legend on: version hidden")

@@ -95,7 +95,7 @@ function G.DB() return db end
 function G.Me() return me, myKey end
 function G.CharKey() return myKey end
 
--- Other characters' records (name -> record), for the Ledger and Money.
+-- Other characters' records (name -> record), for the Craft page and Money.
 function G.Chars()
   local list = {}
   for key, rec in pairs(db.chars) do
@@ -328,34 +328,42 @@ end
 
 -- A craft into Mastercraft's item tracker, the way Mastercraft's own Track
 -- adds a recipe: its materials as one group named after the recipe (per
--- craft, one craft; the tracker's stepper sets more), the same recipe again
--- replacing its group. Mastercraft's saved table holds the list and its
--- tracker window (MastercraftGoals) reads it; nothing of Mastercraft is
--- changed. Returns true when it was added.
+-- craft and the number of crafts; the tracker's stepper sets more), the same
+-- recipe again replacing its group. Mastercraft counts the bags itself, so
+-- each material wants the batch less what the rest of the account holds
+-- (bank, mail, other characters); a slot's cheapest alternative (picks).
+-- Mastercraft's goals have no price field, so the buy-below max stays in our
+-- tooltip. Mastercraft's saved table holds the list and its tracker window
+-- (MastercraftGoals) reads it; nothing of Mastercraft is changed. Returns
+-- true when it was added (or the account already holds every material).
 local function GroupBase(name) return (name:gsub("^%d+x ", "")) end
 
-function G.TrackCraft(recipe)
+function G.TrackCraft(recipe, crafts, picks)
   local mc, guid = _G.MastercraftDB, UnitGUID and UnitGUID("player")
   if type(mc) ~= "table" or not guid or type(recipe) ~= "table" or type(recipe.name) ~= "string" or type(recipe.r) ~= "table" then return false end
-  local mats = {}
-  for _, m in ipairs(recipe.r) do
-    if m.id and (m.q or 0) > 0 then table.insert(mats, { id = m.id, want = m.q, group = recipe.name, per = m.q, crafts = 1 }) end
-  end
-  if #mats == 0 then return false end
+  crafts = math.max(1, math.floor(tonumber(crafts) or 1))
+  local wants = L.TrackWants(recipe.r, crafts, picks, function(id)
+    return math.max(0, G.Reachable(id) - (me.inventory.bags[id] or 0))
+  end)
   mc.goals = mc.goals or {}
   mc.goals[guid] = mc.goals[guid] or {}
   local list, base = mc.goals[guid], GroupBase(recipe.name)
   for i = #list, 1, -1 do
     if type(list[i].group) == "string" and GroupBase(list[i].group) == base then table.remove(list, i) end
   end
-  for _, g in ipairs(mats) do table.insert(list, g) end
   local win = _G.MastercraftGoals
+  if #wants == 0 then
+    if win and win:IsShown() and win.Refresh then win:Refresh() end
+    Print("Mats on hand \194\183 " .. recipe.name)
+    return true
+  end
+  for _, w in ipairs(wants) do table.insert(list, { id = w.id, want = w.want, group = recipe.name, per = w.per, crafts = crafts }) end
   if win and win:IsShown() and win.Refresh then
     win:Refresh()
   elseif SlashCmdList and SlashCmdList.MASTERCRAFT then
     SlashCmdList.MASTERCRAFT("track")                -- opens the tracker (shut, so the toggle opens it)
   end
-  Print("Tracking " .. recipe.name)
+  Print("Tracking " .. recipe.name .. (crafts > 1 and (" \195\151" .. crafts) or ""))
   return true
 end
 
@@ -595,6 +603,11 @@ function G.FreshTier(itemID)
   local t = G.tiers[itemID]
   if t and (Now() - (t.at or 0)) <= L.TIER_FRESH then return t end
   return nil
+end
+-- (the Craft page walks a fresh tier for a batch's reagents)
+P.env.freshTiers = function(itemID)
+  local t = G.FreshTier(itemID)
+  return t and t.list or nil
 end
 
 -- Ask the house for one item now (the Sell page's press before a post):
@@ -950,8 +963,11 @@ function G.SnapshotCharacter()
   me.level = Safe(UnitLevel, "player") or me.level
   me.gold = GetMoney()
   if type(GetProfessions) == "function" and type(GetProfessionInfo) == "function" then
-    local a, b, _, fishing, cooking = Safe(GetProfessions)
-    for _, index in ipairs({ a, b, fishing, cooking }) do
+    -- five slots by position: two primaries, First Aid, fishing, cooking; a
+    -- missing one leaves a nil gap (KorwinEconomy's reading, MIT)
+    local slots = { Safe(GetProfessions) }
+    for i = 1, 5 do
+      local index = Plain(slots[i])
       if type(index) == "number" then
         local name, _, skill, max = Safe(GetProfessionInfo, index)
         if name then me.professions[name] = { skill = skill, max = max, t = Now() } end
@@ -1305,15 +1321,21 @@ end
 -- Merchants: capture, badges, the vendor marks API
 ---------------------------------------------------------------------------
 
+-- The 9th return: true for a slot he cannot buy with gold (not purchasable,
+-- extended cost, a currency or a spell): never a cost, a flip or a badge
+-- (KorwinEconomy's MerchantSlot filters, MIT, Copyright (c) 2026 handmade0octopus).
 local function MerchantItemInfo(index)
   if C_MerchantFrame and C_MerchantFrame.GetItemInfo then
     local info = Safe(C_MerchantFrame.GetItemInfo, index)
     if type(info) == "table" then
-      return info.name, info.texture, info.price, info.stackCount, info.numAvailable, info.isPurchasable, info.isUsable, info.hasExtendedCost
+      local unbuyable = Plain(info.isPurchasable) == false or Plain(info.hasExtendedCost) == true
+        or Plain(info.currencyID) ~= nil or Plain(info.spellID) ~= nil
+      return info.name, info.texture, info.price, info.stackCount, info.numAvailable, info.isPurchasable, info.isUsable, info.hasExtendedCost, unbuyable
     end
     return nil
   end
-  return Safe(GetMerchantItemInfo, index)
+  local name, texture, price, stack, numAvailable, purchasable, usable, extended = Safe(GetMerchantItemInfo, index)
+  return name, texture, price, stack, numAvailable, purchasable, usable, extended, purchasable == false or extended == true
 end
 
 local merchantTimer
@@ -1340,8 +1362,8 @@ function G.CaptureMerchant()
   local items = {}
   for i = 1, (Safe(GetMerchantNumItems) or 0) do
     local itemID = Safe(GetMerchantItemID, i)
-    local _, _, price, stack, numAvailable, _, _, extended = MerchantItemInfo(i)
-    if itemID and type(price) == "number" and price > 0 and not extended then
+    local _, _, price, stack, numAvailable, _, _, extended, unbuyable = MerchantItemInfo(i)
+    if itemID and type(price) == "number" and price > 0 and not extended and not unbuyable then
       stack = (type(stack) == "number" and stack > 0) and stack or 1
       items[itemID] = {
         cost = math.floor(price / stack), stack = stack,
@@ -1474,8 +1496,8 @@ function G.UpdateMerchantBadges()
       local itemID = MerchantFrame.selectedTab ~= 2 and Safe(GetMerchantItemID, index)
       local shown = false
       if itemID then
-        local _, _, price, stack, numAvailable, _, _, extended = MerchantItemInfo(index)
-        if type(price) == "number" and price > 0 and not extended then
+        local _, _, price, stack, numAvailable, _, _, extended, unbuyable = MerchantItemInfo(index)
+        if type(price) == "number" and price > 0 and not extended and not unbuyable then
           stack = (type(stack) == "number" and stack > 0) and stack or 1
           local p = P.Price(itemID)
           local flip = p and L.MerchantFlip({
@@ -1498,14 +1520,15 @@ function G.UpdateMerchantBadges()
 end
 
 ---------------------------------------------------------------------------
--- Recipes: the Ledger capture (modern C_TradeSkillUI, classic fallback)
+-- Recipes: the Craft page capture (modern C_TradeSkillUI, classic fallback)
 ---------------------------------------------------------------------------
 
 local function Profession()
   if C_TradeSkillUI and C_TradeSkillUI.GetBaseProfessionInfo then
     local info = Safe(C_TradeSkillUI.GetBaseProfessionInfo)
-    if type(info) == "table" and type(info.professionName) == "string" and info.professionName ~= "" then
-      return info.professionName, info.skillLevel, info.maxSkillLevel
+    local name = type(info) == "table" and Plain(info.professionName) or nil
+    if type(name) == "string" and name ~= "" then
+      return name, Plain(info.skillLevel), Plain(info.maxSkillLevel)
     end
   end
   if GetTradeSkillLine then
@@ -1514,14 +1537,83 @@ local function Profession()
   end
   return nil
 end
+G.TradeSkillName = Profession -- (the profession window's line, Craft.lua)
 
+-- Someone else's list (a linked, guild or NPC profession): never stored as
+-- his. A flag can come back as a secret value, which cannot even be tested
+-- for truth, so the whole test runs under pcall and an unreadable flag
+-- counts as someone else's (KorwinEconomy's IsOwnList, MIT, Copyright (c)
+-- 2026 handmade0octopus).
 local function OthersSkill()
   local T = C_TradeSkillUI
   if not T then return false end
-  if T.IsTradeSkillLinked and Safe(T.IsTradeSkillLinked) then return true end
-  if T.IsTradeSkillGuild and Safe(T.IsTradeSkillGuild) then return true end
-  if T.IsNPCCrafting and Safe(T.IsNPCCrafting) then return true end
-  return false
+  local ok, others = pcall(function()
+    for _, name in ipairs({ "IsTradeSkillLinked", "IsTradeSkillGuild", "IsNPCCrafting" }) do
+      if type(T[name]) == "function" then
+        local okFlag, flag = pcall(T[name])
+        if okFlag then
+          if type(issecretvalue) == "function" and issecretvalue(flag) then return true end -- not provably his
+          if flag then return true end
+        end
+      end
+    end
+    return false
+  end)
+  return (not ok) or others
+end
+
+-- The client rebuilds the open list in bursts.
+local function ListChanging()
+  local T = C_TradeSkillUI
+  if not (T and T.IsDataSourceChanging) then return false end
+  local ok, changing = pcall(T.IsDataSourceChanging)
+  return ok and Plain(changing) == true
+end
+
+local function Num(v)
+  v = Plain(v)
+  return type(v) == "number" and v or nil
+end
+
+-- One learned recipe of the open list, or nil. Every alternative of a slot
+-- is kept (alt), so the Craft page prices the cheapest.
+local function ModernRecipe(T, recipeID, basic, skillNow)
+  local info = T.GetRecipeInfo and Safe(T.GetRecipeInfo, recipeID)
+  if type(info) ~= "table" or Plain(info.learned) ~= true then return nil end
+  -- a gathering entry (Herbalism, Fishing) or a dummy is no craft
+  if Plain(info.isDummyRecipe) == true or Plain(info.isGatheringRecipe) == true then return nil end
+  local schematic = Safe(T.GetRecipeSchematic, recipeID, false)
+  if type(schematic) ~= "table" or not Num(schematic.outputItemID) then return nil end
+  local reagents = {}
+  for _, slot in ipairs(schematic.reagentSlotSchematics or {}) do
+    if (basic == nil or slot.reagentType == basic) and type(slot.reagents) == "table" then
+      local ids = {}
+      for _, reagent in ipairs(slot.reagents) do
+        local id = Num(reagent.itemID)
+        if id then table.insert(ids, id) end
+      end
+      if ids[1] then
+        local entry = { id = ids[1], q = Num(slot.quantityRequired) or 1 }
+        if #ids > 1 then entry.alt = { unpack(ids, 2) } end
+        table.insert(reagents, entry)
+      end
+    end
+  end
+  -- still teaching: orange or yellow in the list (Enum.TradeskillRelativeDifficulty Optimal 0 / Medium 1)
+  local diff = Num(info.relativeDifficulty)
+  local enum = Enum and Enum.TradeskillRelativeDifficulty
+  local teaching = diff ~= nil and (diff == (enum and enum.Optimal or 0) or diff == (enum and enum.Medium or 1))
+  local cooldown, isDay, _, maxCharges = nil, nil, nil, nil
+  if T.GetRecipeCooldown then cooldown, isDay, _, maxCharges = Safe(T.GetRecipeCooldown, recipeID) end
+  cooldown = Num(cooldown)
+  return {
+    name = Plain(info.name) or schematic.name, out = Num(schematic.outputItemID), icon = Plain(info.icon) or schematic.icon,
+    n = Num(schematic.quantityMin) or 1, r = reagents, t = Now(), skill = teaching or nil,
+    diff = diff, at = skillNow, cd = (cooldown and cooldown > 0) and cooldown or nil,
+    cdr = (Plain(isDay) == true or (Num(maxCharges) or 0) > 0) or nil,
+    -- the grey level, if this client tells (the retail field; none seen on Forever yet)
+    grey = Num(info.maxTrivialLevel),
+  }
 end
 
 local function CaptureModern(book, skillNow)
@@ -1532,34 +1624,17 @@ local function CaptureModern(book, skillNow)
   local basic = Enum and Enum.CraftingReagentType and Enum.CraftingReagentType.Basic
   local any = false
   for _, recipeID in ipairs(ids) do
-    local info = T.GetRecipeInfo and Safe(T.GetRecipeInfo, recipeID)
-    if type(info) == "table" and info.learned then
-      local schematic = Safe(T.GetRecipeSchematic, recipeID, false)
-      if type(schematic) == "table" and schematic.outputItemID then
-        local reagents = {}
-        for _, slot in ipairs(schematic.reagentSlotSchematics or {}) do
-          if (basic == nil or slot.reagentType == basic) and type(slot.reagents) == "table" and slot.reagents[1] and slot.reagents[1].itemID then
-            table.insert(reagents, { id = slot.reagents[1].itemID, q = slot.quantityRequired or 1 })
-          end
-        end
-        -- still teaching: orange or yellow in the list (Enum.TradeskillRelativeDifficulty Optimal 0 / Medium 1)
-        local diff = info.relativeDifficulty
-        local teaching = diff ~= nil and (diff == (Enum and Enum.TradeskillRelativeDifficulty and Enum.TradeskillRelativeDifficulty.Optimal or 0)
-          or diff == (Enum and Enum.TradeskillRelativeDifficulty and Enum.TradeskillRelativeDifficulty.Medium or 1))
-        local cooldown = T.GetRecipeCooldown and Safe(T.GetRecipeCooldown, recipeID)
-        book[tostring(recipeID)] = {
-          name = info.name or schematic.name, out = schematic.outputItemID, icon = info.icon or schematic.icon,
-          n = schematic.quantityMin or 1, r = reagents, t = Now(), skill = teaching or nil,
-          diff = type(diff) == "number" and diff or nil, at = skillNow, cd = (type(cooldown) == "number" and cooldown > 0) and cooldown or nil,
-        }
-        any = true
-      end
+    local recipe = Safe(ModernRecipe, T, recipeID, basic, skillNow) -- one odd recipe never stops the rest
+    if recipe then
+      book[tostring(recipeID)] = recipe
+      any = true
     end
   end
   return any
 end
 
-local function CaptureClassic(book)
+local CLASSIC_DIFF = { optimal = 0, medium = 1, easy = 2, trivial = 3 }
+local function CaptureClassic(book, skillNow)
   if not (GetNumTradeSkills and GetTradeSkillInfo and GetTradeSkillItemLink) then return false end
   local any = false
   for i = 1, (Safe(GetNumTradeSkills) or 0) do
@@ -1573,8 +1648,10 @@ local function CaptureClassic(book)
           local id = ItemIDFromLink(Safe(GetTradeSkillReagentItemLink, i, j))
           if id then table.insert(reagents, { id = id, q = count or 1 }) end
         end
+        local cooldown = GetTradeSkillCooldown and Num(Safe(GetTradeSkillCooldown, i))
         book["n:" .. name] = { name = name, out = out, n = Safe(GetTradeSkillNumMade, i) or 1, r = reagents, t = Now(),
-          icon = Safe(GetTradeSkillIcon, i), skill = (kind == "optimal" or kind == "medium") or nil }
+          icon = Safe(GetTradeSkillIcon, i), skill = (kind == "optimal" or kind == "medium") or nil,
+          diff = CLASSIC_DIFF[kind], at = skillNow, cd = (cooldown and cooldown > 0) and cooldown or nil }
         any = true
       end
     end
@@ -1582,45 +1659,117 @@ local function CaptureClassic(book)
   return any
 end
 
-local recipeTimer
 function G.CaptureRecipes()
-  recipeTimer = nil
   if OthersSkill() then return end
   local profession, skill, max = Profession()
   if not profession then return end
   local book = {}
-  if not CaptureModern(book, skill) and not CaptureClassic(book) then return end
-  if next(book) then
+  if not CaptureModern(book, skill) and not CaptureClassic(book, skill) then return end
+  if next(book) then -- an empty list is never stored: the data has not come yet
     me.recipes[profession] = book
     me.professions[profession] = { skill = skill, max = max, t = Now() }
     G.Changed("recipes")
   end
 end
 
+-- Read once the list has settled: 0.8 s after the last event, then again
+-- while the client says it is still rebuilding (10 tries); only the last
+-- request reads (KorwinEconomy's ReadOpenProfessionSoon, MIT).
+local readToken = 0
 local function CaptureRecipesSoon()
-  if recipeTimer then return end
-  recipeTimer = true
-  C_Timer.After(0.5, G.CaptureRecipes)
+  readToken = readToken + 1
+  local token = readToken
+  local function Read(attempt)
+    if token ~= readToken then return end
+    if ListChanging() and attempt < 10 then
+      C_Timer.After(0.8, function() Read(attempt + 1) end)
+      return
+    end
+    Safe(G.CaptureRecipes)
+  end
+  C_Timer.After(0.8, function() Read(1) end)
 end
 
--- Ledger rows over every character's recipes: { profession, who, name,
--- icon, out, n, cost, sells, profit, signal, incomplete, sellsLevel, recipe }.
+-- Disenchanting (Disenchant.lua): the best Enchanting skill on the account,
+-- nil when nobody there enchants.
+function G.EnchantSkill()
+  local best
+  for _, rec in pairs(db.chars) do
+    local prof = rec.professions and rec.professions.Enchanting
+    local skill = prof and tonumber(prof.skill) or ((rec.recipes and rec.recipes.Enchanting) and 1 or nil)
+    if skill and (best == nil or skill > best) then best = skill end
+  end
+  return best
+end
+
+-- One item disenchanted, on average, its materials sold at their usual
+-- after the cut; nil unless an enchanter on the account can break it.
+local function DEPrice(id)
+  local p = P.Price(id)
+  return p and (p.anchor or p.level or p.ah) or nil
+end
+function G.DEValue(itemID)
+  local skill = G.EnchantSkill()
+  if not skill or type(itemID) ~= "number" then return nil end
+  local name, _, quality, itemLevel, _, _, _, _, _, _, _, classID = Safe(itemInfo, itemID)
+  if not name then return nil end
+  local outcomes = G.Disenchant.Outcomes(classID, quality, itemLevel)
+  if not outcomes then return nil end
+  local need = G.Disenchant.SkillNeeded(itemLevel)
+  if need and skill < need then return nil end
+  return (G.Disenchant.Value(outcomes, DEPrice, L.AH_CUT))
+end
+
+-- Craft rows over every character's recipes: { profession, who, name, icon,
+-- out, n, cost, sells, profit, signal, incomplete, sellsLevel, recipe, crafts
+-- (the batch: what the house takes in three days), mats, picks, via, cd }.
 function G.LedgerRows(profession)
   local rows = {}
   local rules = G.Rules()
+  local now = Now()
   for key, rec in pairs(db.chars) do
     for prof, book in pairs(rec.recipes or {}) do
       if profession == nil or profession == prof then
         for recipeKey, recipe in pairs(book) do
-          local result = L.RecipeProfit(recipe, P.Price, rules, G.Holdings)
+          local result = L.RecipeProfit(recipe, P.Price, rules, G.Holdings, { batch = true, de = G.DEValue })
           result.key, result.profession, result.who = recipeKey, prof, (key ~= myKey) and (rec.name or key) or nil
           result.name, result.icon, result.out, result.n, result.recipe, result.diff = recipe.name, recipe.icon, recipe.out, recipe.n, recipe, recipe.diff
+          result.cd = L.CooldownTag(recipe, now)
           table.insert(rows, result)
         end
       end
     end
   end
   return L.RankRecipes(rows)
+end
+G.CraftRows = G.LedgerRows
+
+-- Level Up: each of his professions below its cap, the cheapest next point
+-- (L.LevelUp): { profession, skill, max, best, all }, by name.
+function G.LevelRows()
+  local rows = {}
+  local rules = G.Rules()
+  for prof, book in pairs(me.recipes or {}) do
+    local info = me.professions[prof]
+    local skill, max = info and tonumber(info.skill), info and tonumber(info.max)
+    if skill and (max == nil or skill < max) then
+      local list = L.LevelUp(book, skill, P.Price, rules, G.Holdings, { de = G.DEValue })
+      if list[1] then table.insert(rows, { profession = prof, skill = skill, max = max, best = list[1], all = list }) end
+    end
+  end
+  table.sort(rows, function(a, b) return a.profession < b.profession end)
+  return rows
+end
+
+-- The craft row of one of his recipes (the profession window's line), or nil.
+function G.CraftRowFor(profession, recipeKey)
+  local book = me.recipes[profession]
+  local recipe = book and book[recipeKey]
+  if not recipe then return nil end
+  local result = L.RecipeProfit(recipe, P.Price, G.Rules(), G.Holdings, { batch = true, de = G.DEValue })
+  result.recipe, result.name, result.out = recipe, recipe.name, recipe.out
+  result.cd = L.CooldownTag(recipe, Now())
+  return result
 end
 
 function G.Professions()
@@ -1798,7 +1947,7 @@ function G.Calls()
   local calls = L.Calls(data and data.advice, Now(), db.calls, session.start, G.Mode(), CanDo)
   local mine, others = L.SplitCalls(calls, myKey)
   for _, call in ipairs(G.LiveCalls(mine)) do table.insert(mine, call) end
-  -- one brain for crafts: the Ledger's live verdict (Make / Skill-up) wins
+  -- one brain for crafts: the Craft page's live verdict (Make / Skill-up) wins
   local hiddenCrafts
   mine, hiddenCrafts = L.CraftCheck(mine, G.LedgerRows())
   -- the live house re-derives the rest: post prices, buy validity, vendor flips
@@ -1988,7 +2137,7 @@ end
 -- craft while the call is open. qty adds up; basis = the mats' cost when known.
 local craftCast = 0      -- GetTime() of his last profession cast
 local craftCredited = {} -- itemID -> GetTime() the cast counted it (the bag read then does not)
--- Every craft call the analyser issued, whatever the Ledger's live verdict or
+-- Every craft call the analyser issued, whatever the Craft page's live verdict or
 -- the mode hides (he made it: it counts).
 local function CraftCalls()
   local data = P.Data()
@@ -2160,8 +2309,8 @@ function G.DoCall(call)
     if not G.Search(name) and not AHOpen() then return "ah" end
     return "search"
   elseif act == "craft" then
-    if G.UI then G.UI.Open("ledger") end
-    return "ledger"
+    if G.UI then G.UI.Open("craft") end
+    return "craft"
   elseif act == "visit" or act == "learn" or act == "farm" then
     local text, point = G.Where(call)
     if point and G.Waypoint(point, text) then return "pin" end
@@ -2445,7 +2594,7 @@ end
 -- Tooltip: usual, today, the word (the one tooltip helper)
 ---------------------------------------------------------------------------
 
-local COLORS = { Post = "|cff73e673", Hold = "|cfff0c060", Vendor = "|cffc7c7cf", Cook = "|cff9ad7ff", Smelt = "|cff9ad7ff", Craft = "|cff9ad7ff", Keep = "|cffc7c7cf" }
+local COLORS = { Post = "|cff73e673", Hold = "|cfff0c060", Vendor = "|cffc7c7cf", Cook = "|cff9ad7ff", Smelt = "|cff9ad7ff", Craft = "|cff9ad7ff", Keep = "|cffc7c7cf", DE = "|cffc89bff" }
 
 local function TooltipLine(tooltip, link)
   if not (db and db.settings.tooltip) then return end
@@ -2462,6 +2611,9 @@ local function TooltipLine(tooltip, link)
   local heldCall = L.HeldFor(db.calls, itemID)
   local keep = G.KeepReason(itemID)
   if keep then word = "Keep" end
+  -- disenchanting (an enchanter on the account): the word when it beats the house and the vendor
+  local de = G.DEValue(itemID)
+  if de and not keep and de > math.max((now or usual or 0) * L.AH_CUT, sellPrice or 0) then word = "DE" end
   if not usual and not word then return end
   local parts = {}
   if usual then table.insert(parts, "Usual " .. L.MoneyColor(usual)) end
@@ -2475,6 +2627,7 @@ local function TooltipLine(tooltip, link)
   end
   if level then table.insert(parts, "Sells " .. L.SellsWord(level)) end
   tooltip:AddLine("|cffffd200Goblin|r  " .. table.concat(parts, "  \194\183  "))
+  if de then tooltip:AddLine("|cff808080DE " .. L.Money(de) .. "|r") end
   local item = P.DataItem(itemID)
   local note = L.ItemNote(item)
   if note then tooltip:AddLine("|cff808080" .. note .. "|r") end
@@ -2799,8 +2952,8 @@ SlashCmdList.TENMINUTEGOBLIN = function(text)
     db.settings[text] = not db.settings[text]
     Print(text .. " " .. (db.settings[text] and "on" or "off"))
   elseif text == "help" then
-    Print("/goblin today | sell | buy | ledger | money | scan | tracker | briefing | tooltip")
-  elseif text ~= "" and ({ today = 1, sell = 1, buy = 1, deals = 1, vendor = 1, ledger = 1, money = 1 })[text] then
+    Print("/goblin today | sell | buy | craft | money | scan | tracker | briefing | tooltip")
+  elseif text ~= "" and ({ today = 1, sell = 1, buy = 1, deals = 1, vendor = 1, craft = 1, ledger = 1, money = 1 })[text] then
     G.Open(text)
   else
     G.Toggle()

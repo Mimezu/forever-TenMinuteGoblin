@@ -206,4 +206,16 @@ readings[3860] = { low = 1200, at = now - 10 * 86400 }
 eq(P.Now(3860), 1395, "an older reading loses to the scan")
 P.env.tier = function() return nil end
 
+-- 0.14.0: the Craft page reads the analyser's craft signals and the house's depth
+TenMinuteGoblinData = { version = 1, updated = now - 600, rules = { itemVerdicts = { [250534] = { nocraft = true }, [2870] = { craftMinLow = 14500 } } },
+  items = { [250534] = { level = 28966, tsm = { regionSale = 0.29, regionSold = 0.9 } } }, advice = {} }
+local boots = P.Price(250534)
+eq(boots.nocraft, true, "itemVerdicts nocraft"); eq(boots.regionSale, 0.29, "the region sale rate from tsm"); eq(boots.regionSold, 0.9, "region sold a day")
+eq(P.Price(2870).craftMinLow, 14500, "craftMinLow"); eq(P.Price(3860).nocraft, nil, "no verdict, no block")
+eq(P.Price(3860).listed, P.Stats(3860).qty, "the median listed quantity for the depth markup")
+P.env.freshTiers = function(id) if id == 3860 then return { { unit = 1300, qty = 5 } } end end
+eq(P.Price(3860).tiers[1].unit, 1300, "a fresh live tier rides along"); eq(P.Price(2870).tiers, nil, "none for the rest")
+P.env.freshTiers = function() return nil end
+TenMinuteGoblinData = nil
+
 if fails == 0 then print("ok") else print(fails .. " failures"); os.exit(1) end

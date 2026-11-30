@@ -1,4 +1,4 @@
--- The window: one Legacy frame, side tabs (Today, Sell, Buy, Ledger,
+-- The window: one Legacy frame, side tabs (Today, Sell, Buy, Craft,
 -- Money, Crates, Writs), one row widget for every list, fixed pages (no scrolling, so the
 -- gamepad's smart navigation walks the rows), and the login briefing.
 local G = TenMinuteGoblin
@@ -14,7 +14,7 @@ local PAGES = {
   { key = "today", name = "Today", icon = ICONS .. "INV_Misc_Coin_01" },
   { key = "sell", name = "Sell", icon = ICONS .. "INV_Misc_Bag_08" },
   { key = "buy", name = "Buy", icon = ICONS .. "INV_Misc_Bag_10_Blue" },
-  { key = "ledger", name = "Ledger", icon = ICONS .. "Trade_BlackSmithing" },
+  { key = "craft", name = "Craft", icon = ICONS .. "Trade_BlackSmithing" },
   { key = "money", name = "Money", icon = ICONS .. "INV_Misc_Coin_02" },
   { key = "crates", name = "Crates", icon = ICONS .. "INV_Crate_01" },
   { key = "writs", name = "Writs", icon = ICONS .. "INV_Misc_Note_01" },
@@ -385,7 +385,7 @@ end
 -- Row models (the one place lists become rows)
 ---------------------------------------------------------------------------
 
-local WORD_COLORS = { Sure = S.GREEN, Likely = { 0.94, 0.75, 0.38 }, Post = S.GREEN, Repost = S.GREEN, Hold = { 0.94, 0.75, 0.38 }, Vendor = S.GREY, Make = S.GREEN, Wait = { 0.94, 0.75, 0.38 }, Skip = S.DIM, Fast = S.GREEN, Slow = { 0.94, 0.75, 0.38 }, ["?"] = S.DIM }
+local WORD_COLORS = { Sure = S.GREEN, Likely = { 0.94, 0.75, 0.38 }, Post = S.GREEN, Repost = S.GREEN, Hold = { 0.94, 0.75, 0.38 }, Vendor = S.GREY, Make = S.GREEN, Wait = { 0.94, 0.75, 0.38 }, Skip = S.DIM, DE = { 0.78, 0.61, 1 }, Fast = S.GREEN, Slow = { 0.94, 0.75, 0.38 }, ["?"] = S.DIM }
 
 local function ItemIcon(itemID, fallback)
   return G.ItemIcon(itemID) or fallback or ICONS .. "INV_Misc_QuestionMark"
@@ -488,27 +488,77 @@ local function BagModel(row)
   }
 end
 
--- "Craft 5 Solid Grinding Stone" with the reason as the word; the numbers
--- explain themselves in the tooltip: cost (mats live), sells for (realised),
--- sells ~N/day.
+local TIMES = "\195\151" -- ×
+
+-- The recipe's reagents in the tooltip: "Mithril Bar ×2 · buy below 9s".
+local function MatLines(r)
+  local lines = {}
+  for _, m in ipairs(r and r.mats or {}) do
+    local line = (G.ItemName(m.id) or "?") .. " " .. TIMES .. m.q
+    if m.source == "vendor" then line = line .. " \194\183 vendor"
+    elseif m.max then line = line .. " \194\183 buy below " .. (m.max > 0 and L.Money(m.max) or "never") end
+    table.insert(lines, "|cff808080" .. line .. "|r")
+  end
+  return table.concat(lines, "\n")
+end
+
+-- "Craft Mithril Spurs ×3" (a Make: the batch the house takes) with the
+-- reason as the word (Make, DE, Vendor, Slow seller...); the numbers explain
+-- themselves in the tooltip: cost each (the batch's prices), sells for,
+-- sells ~N/day, each reagent's buy-below.
 local function RecipeModel(r)
-  local name = (r.signal == "Skill-up" and "Skill-up: " or "Craft ") .. (r.name or "?")
+  local crafts = (r.signal == "Make" and (r.crafts or 1) > 1) and (" " .. TIMES .. r.crafts) or ""
+  local name = (r.signal == "Skill-up" and "Skill-up: " or "Craft ") .. (r.name or "?") .. crafts
   if r.who then name = name .. "  |cff808080" .. r.who .. "|r" end
   local word = r.reason or r.signal
-  local color = WORD_COLORS[r.signal] or S.GREY
+  local color = WORD_COLORS[word] or WORD_COLORS[r.signal] or S.GREY
   if r.signal == "Skill-up" then color = { 0.6, 0.9, 0.7 } end
   local sub = G.LiveText(r.liveAt)
+  if r.cd then sub = sub and (sub .. "  \194\183  " .. r.cd) or r.cd end
   local perDay = r.perDay and (r.perDay >= 1 and string.format("~%.0f/day", r.perDay) or string.format("~%.1f/day", r.perDay)) or nil
   local tip = "Cost " .. L.Money(r.cost) .. (r.liveAt and " (live)" or "") .. "\n"
     .. "Sells for " .. (r.sells and L.Money(r.sells) or "?") .. (r.unit and r.sellsLevel and " (realised)" or "") .. "\n"
     .. "Sells " .. (perDay or (r.sellsLevel and L.SellsWord(r.sellsLevel):lower() or "?"))
+  if r.via == "vendor" or r.via == "de" then tip = tip .. "\n" .. (r.via == "de" and "DE " or "Vendor ") .. L.Money(r.net) end
+  local mats = MatLines(r)
+  if mats ~= "" then tip = tip .. "\n" .. mats end
+  local batch = r.signal == "Make" and r.crafts or 1
   return {
     icon = r.icon or ItemIcon(r.out), name = name, sub = sub, word = word, wordColor = color,
     b = r.profit and L.RoundGain(r.profit) or nil, bLabel = "Profit", bColor = r.profit and (r.profit > 0 and S.GREEN or S.RED) or S.WHITE,
-    -- a click puts its mats in Mastercraft's tracker; at the house it still searches the item
+    -- a click puts its mats in Mastercraft's tracker (the batch, less what the
+    -- account holds); at the house it still searches the item
     onClick = function()
-      local tracked = G.TrackCraft(r.recipe)
+      local tracked = G.TrackCraft(r.recipe, batch, r.picks)
       if G.AHOpen() or not tracked then G.Search(G.ItemName(r.out)) end
+    end,
+    tip = tip .. (_G.MastercraftDB and "\n|cff808080Click: track mats|r" or ""),
+  }
+end
+
+-- Level Up: "Blacksmithing 212 · Mithril Spurs ×12" and the cost of a point
+-- (the word "+profit" when the batch pays for itself). A click tracks the batch.
+local LEVEL_WORDS = { [0] = "Orange", [1] = "Yellow", [2] = "Green" }
+local LEVEL_COLORS = { [0] = { 1, 0.5, 0.25 }, [1] = { 1, 0.9, 0.2 }, [2] = { 0.25, 0.75, 0.25 } }
+local function LevelModel(lv)
+  local best = lv.best
+  local recipe = best.recipe
+  local tip = string.format("%.0f%% a point", best.chance * 100) .. "\n"
+    .. "Batch " .. (best.profit >= 0 and L.RoundGain(best.profit) or L.RoundMoney(-best.profit)) .. "\n" .. MatLines(best.result)
+  local second = lv.all[2]
+  if second then
+    tip = tip .. "\n|cff808080Next best: " .. (second.name or "?") .. " " .. (second.perPoint <= 0 and "+profit" or L.RoundMoney(second.perPoint)) .. "|r"
+  end
+  return {
+    icon = recipe.icon or ItemIcon(recipe.out),
+    name = lv.profession .. " " .. lv.skill .. "  \194\183  " .. (best.name or "?") .. " " .. TIMES .. best.n,
+    sub = lv.max and ("Cap " .. lv.max) or nil,
+    word = best.pays and "+profit" or LEVEL_WORDS[best.diff], wordColor = best.pays and S.GREEN or LEVEL_COLORS[best.diff] or S.GREY,
+    b = best.pays and L.RoundGain(best.profit) or L.RoundMoney(best.perPoint), bLabel = best.pays and "Batch" or "Per point",
+    bColor = best.pays and S.GREEN or S.WHITE,
+    onClick = function()
+      local tracked = G.TrackCraft(recipe, best.n, best.result.picks)
+      if G.AHOpen() or not tracked then G.Search(G.ItemName(recipe.out)) end
     end,
     tip = tip .. (_G.MastercraftDB and "\n|cff808080Click: track mats|r" or ""),
   }
@@ -894,7 +944,7 @@ function UI.DayView(page)
 end
 
 ---------------------------------------------------------------------------
--- Ledger, Money
+-- Craft, Money
 ---------------------------------------------------------------------------
 
 ---------------------------------------------------------------------------
@@ -1007,19 +1057,27 @@ function UI.BuyView(page)
     rebuild = function() return UI.BuyView(page) end }
 end
 
-function UI.LedgerView(page)
+-- Craft: Level Up (each of his professions, the cheapest next point) on
+-- top, then the chosen profession's recipes worth an action.
+function UI.CraftView(page)
   local professions = G.Professions()
   local chosen = page.profession
   if chosen and not tContains(professions, chosen) then chosen = nil end
   page.profession = chosen or professions[1]
   local rows = {}
+  local levels = G.LevelRows()
+  if #levels > 0 then
+    table.insert(rows, Section("Level up", #levels))
+    for _, lv in ipairs(levels) do table.insert(rows, LevelModel(lv)) end
+  end
   local all = G.LedgerRows(page.profession)
   local kept, hidden = L.LedgerAction(all)
   if page.showAll then kept, hidden = all, 0 end
+  if #kept > 0 and #levels > 0 then table.insert(rows, Section(page.profession or "Recipes", #kept)) end
   for _, r in ipairs(kept) do table.insert(rows, RecipeModel(r)) end
   UI.ProfessionTabs(page, professions)
   page.hidden = hidden
-  return { title = page.profession or "Ledger", rows = rows, right = P.SourceText(),
+  return { title = "Craft", rows = rows, right = P.SourceText(),
     empty = #professions == 0 and "Open a profession" or "Nothing worth making" }
 end
 
@@ -1279,7 +1337,7 @@ function UI.WritsView(page)
     rebuild = function() return UI.WritsView(page) end }
 end
 
-local VIEWS = { today = UI.TodayView, sell = UI.SellView, buy = UI.BuyView, ledger = UI.LedgerView, money = UI.MoneyView, crates = UI.CratesView, writs = UI.WritsView }
+local VIEWS = { today = UI.TodayView, sell = UI.SellView, buy = UI.BuyView, craft = UI.CraftView, money = UI.MoneyView, crates = UI.CratesView, writs = UI.WritsView }
 
 function UI.Refresh()
   if not (window and window:IsShown() and current) then return end
@@ -1294,7 +1352,7 @@ function UI.Refresh()
 end
 
 -- (the old Deals and Vendor pages are sections of Buy now)
-local ALIASES = { deals = "buy", vendor = "buy" }
+local ALIASES = { deals = "buy", vendor = "buy", ledger = "craft" }
 
 function UI.Select(key)
   key = ALIASES[key] or key
