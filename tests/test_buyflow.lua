@@ -187,5 +187,41 @@ G.Prices.DataItem = function(id) if id == 7 then return { trust = "?", trustWhy 
 local t = Buy.Targets(false)
 eq(#t.calls, 0, "? hidden"); eq(t.hidden, 1, "counted")
 eq(#Buy.Targets(true).calls, 1, "Show all")
+G.Prices.DataItem = function() return nil end
+
+-- Today's rows press the same way (0.15.0) ---------------------------------------------
+log = {}
+Buy.Release()
+calls = { { call = "buy:3860", act = "buy", key = "buy", id = 3860, price = 900, qty = 5, sellAt = 2000, gain = 4000 } }
+Tier(3860, "commodity", { { unit = 800, qty = 5 } })
+local rowTarget = Buy.TargetFor(calls[1])
+eq(rowTarget.key, Buy.Targets(false).calls[1].key, "a Today row is the Buy page's target")
+Buy.Press(rowTarget)
+eq(Buy.ArmedKey(), "call:buy:3860", "Today's first press arms the same row")
+Buy.Press(Buy.Targets(false).calls[1])
+eq(Last()[1], "Start", "the Buy page's second press goes on from it")
+Buy.Release()
+eq(Buy.TargetFor(nil), nil, "no call, no target")
+local n = Buy.Summary(true)
+eq(n, 0, "Today's Buy line leaves out the calls (rows of their own)")
+eq((Buy.Summary()), 1, "the Buy page's count keeps them")
+
+-- a flip between the houses: never over its max ----------------------------------------
+calls = {}
+log = {}
+G.HouseFlips = function()
+  return { { id = 2772, name = "Iron Ore", here = "faction", there = "blackwater",
+    flip = { max = 1000, qty = 4, buy = 900, sellAt = 2000, net = 1650, gain = 3000 } } }
+end
+Tier(2772, "commodity", { { unit = 900, qty = 2 }, { unit = 1100, qty = 10 } })
+local houses = Buy.Targets(false).houses
+eq(#houses, 1, "one flip to Blackwater"); eq(houses[1].there, "Blackwater", "named")
+eq(Buy.First(Buy.Targets(false)).key, "house:2772", "the bar's target when nothing else")
+Buy.Press(houses[1])
+eq(Buy.Label():sub(1, 6), "Buy 2 ", "only the units under the max")
+Buy.Press(houses[1])
+eq(Last()[3], 2, "two units started")
+Buy.Release()
+G.HouseFlips = nil
 
 if fails == 0 then print("ok") else print(fails .. " failures"); os.exit(1) end

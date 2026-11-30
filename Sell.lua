@@ -111,13 +111,16 @@ end
 -- One post row: the price rule over the live tier (else the last scan), the
 -- duration, the deposit estimate, the gain; a deposit bigger than what the
 -- house adds over the vendor sends it to the vendor.
+local function Cut() return G.Cut and G.Cut() or L.AH_CUT end
+
 local function PostRow(row, call)
   local id, key = row.id, row.key
+  local cut = Cut()
   local sellPrice = G.SellPrice(id)
   local tier = G.FreshTier(id)
   local item = P.DataItem(id)
   local price = L.PostPrice({ tiers = tier and tier.list or nil, ownUnit = OwnCheapest(id), now = (P.Now(key)),
-    usual = Usual(key), vendor = sellPrice, costFloor = CostFloor(id, call),
+    usual = Usual(key), vendor = sellPrice, costFloor = CostFloor(id, call), cut = cut,
     sellMax = item and tonumber(item.sellMax) or nil })
   local durIndex, hours = L.PostDuration(call and call.dur, row.sells, G.Durations())
   local qty = row.count or 1
@@ -130,7 +133,7 @@ local function PostRow(row, call)
     local postQty = r.stack > 1 and qty or 1
     r.postQty = postQty
     r.deposit = L.PostDeposit(sellPrice, postQty, hours, G.Rules())
-    local gain, worth = L.PostGain(r.price, postQty, r.deposit, sellPrice)
+    local gain, worth = L.PostGain(r.price, postQty, r.deposit, sellPrice, cut)
     r.gain = gain and math.floor(gain * qty / postQty) or nil
     if r.word == "Post" and not worth then
       r.word, r.why = (sellPrice or 0) > 0 and "Vendor" or "Hold", "Deposit"
@@ -187,7 +190,7 @@ function Sell.Plan(showAll)
       return tier and (L.TierLows(tier.list)) or nil
     end, function(item)
       local key = tostring(item)
-      return L.SellFloor(Usual(key), G.SellPrice(item), CostFloor(item, calls[item]))
+      return L.SellFloor(Usual(key), G.SellPrice(item), CostFloor(item, calls[item]), Cut())
     end)
   end
   return plan
@@ -262,13 +265,16 @@ local function ThrottleReady()
   return true
 end
 
--- Post: the queue's head, one post. No fresh tier: ask the house first (the
--- next press posts). Never under the floor; never when the client's deposit
--- beats what the house adds over the vendor.
-function Sell.PostPress()
+-- Post: the queue's head (or the item a call row names), one post. No fresh
+-- tier: ask the house first (the next press posts). Never under the floor;
+-- never when the client's deposit beats what the house adds over the vendor.
+function Sell.PostPress(itemID)
   Sell.note = nil
   if Fighting() or not (G.AHOpen() and C_AuctionHouse) then return end
-  local head = Sell.Queue(Sell.Plan())[1]
+  local head
+  for _, r in ipairs(Sell.Queue(Sell.Plan())) do
+    if itemID == nil or r.id == itemID then head = r break end
+  end
   if not head then return end
   if not G.FreshTier(head.id) then
     G.TierAsk(head.id)
@@ -299,7 +305,7 @@ function Sell.PostPress()
     return
   end
   local deposit = G.DepositFor(location, head.id, qty, head.dur, head.hours, head.sellPrice)
-  local _, worth = L.PostGain(head.price, qty, deposit, head.sellPrice)
+  local _, worth = L.PostGain(head.price, qty, deposit, head.sellPrice, Cut())
   if not worth then
     state.skip[head.id] = "deposit"
     Sell.note = "Deposit"

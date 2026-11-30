@@ -83,9 +83,25 @@ local function FlipTarget(flip, item)
     trust = trust, trustWhy = why, gain = flip.gain, ah = flip.suffix == nil and max > 0 }
 end
 
--- { calls, deals, flips, hidden (counted for Show all), budget }
+-- A call's target (Today's rows press the same way as Buy's).
+function Buy.TargetFor(call)
+  if type(call) ~= "table" or not call.id then return nil end
+  return CallTarget(call, P.DataItem(call.id))
+end
+
+-- A flip between the houses (G.HouseFlips): buy here, sell at the other
+-- house. Its value is the other house's net after its cut and deposit.
+local HOUSE_NAMES = { blackwater = "Blackwater", faction = "home" }
+local function HouseTarget(h)
+  local f = h.flip
+  return { key = "house:" .. tostring(h.id), kind = "house", id = h.id, house = h,
+    name = h.name or G.ItemName(h.id), max = f.max, qty = f.qty, value = f.net, cut = 1,
+    gain = f.gain, ah = true, there = HOUSE_NAMES[h.there] or h.there }
+end
+
+-- { calls, deals, flips, houses, hidden (counted for Show all), budget }
 function Buy.Targets(showAll)
-  local out = { calls = {}, deals = {}, flips = {}, hidden = 0, budget = Budget() }
+  local out = { calls = {}, deals = {}, flips = {}, houses = {}, hidden = 0, budget = Budget() }
   if not G.db then return out end
   local armedKey = state.armed and state.armed.key
   local taken = {}
@@ -129,13 +145,16 @@ function Buy.Targets(showAll)
       end
     end
   end
+  for _, h in ipairs(G.HouseFlips and G.HouseFlips() or {}) do
+    if not taken[h.id] then table.insert(out.houses, HouseTarget(h)) end
+  end
   return out
 end
 
 -- The first target the bar presses when no row is armed: a buy call, a deal,
 -- a flip, buyable at the house.
 local function First(t)
-  for _, list in ipairs({ t.calls, t.deals, t.flips }) do
+  for _, list in ipairs({ t.calls, t.deals, t.flips, t.houses or {} }) do
     for _, target in ipairs(list) do if target.ah then return target end end
   end
   return nil
@@ -143,10 +162,11 @@ end
 Buy.First = First
 
 -- Today's line: "Buy 3 · +2g" (open calls, deals, flips and their gain).
-function Buy.Summary()
+-- noCalls: Today lists the calls as rows of their own, the line the rest.
+function Buy.Summary(noCalls)
   local t = Buy.Targets(false)
   local n, gain = 0, 0
-  for _, list in ipairs({ t.calls, t.deals, t.flips }) do
+  for _, list in ipairs({ noCalls and {} or t.calls, t.deals, t.flips, t.houses }) do
     for _, target in ipairs(list) do
       -- (a quiet call, of a kind he ignores, is on this page but not on Today's line)
       if not (target.call and (target.call.done ~= nil or target.call.quiet)) then n, gain = n + 1, gain + (tonumber(target.gain) or 0) end
@@ -173,7 +193,7 @@ local function Plan(a)
   local t = a.target
   local tier = G.tiers[t.id]
   local plan = L.BuyPlan(tier and tier.list, { max = t.max, qty = t.qty and math.max(0, t.qty - a.got) or nil,
-    cap = math.max(0, a.cap - a.spent), value = t.value, vendor = t.vendor, whole = tier and tier.kind == "item", skip = a.bid })
+    cap = math.max(0, a.cap - a.spent), value = t.value, vendor = t.vendor, cut = t.cut, whole = tier and tier.kind == "item", skip = a.bid })
   plan.whole = tier and tier.kind == "item"
   return plan
 end

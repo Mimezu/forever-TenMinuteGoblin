@@ -6,9 +6,11 @@ Gold for a player with little auction-house time. Claude makes the calls, you ca
 
 ## Pages
 
-- **Today**: the call sheet. "Post 12 · 14s", "Visit Kazan". Done, Later, Pass per row.
-  A post or hold shows only while you hold the item. "Sell 6 · +2g 10s" opens Sell, "Buy 3 · +2g"
-  opens Buy; kinds you never do fold into "N more".
+- **Today**: **Next** on top does the top call you can carry out where you stand: "Next: Post Mithril
+  Bar ×20 · 31s", "Next: Buy 10 Iron Bar ≤ 9s", "Next: Collect 4", "Next: Sell 5 · 32s"; away, "Next: AH ·
+  3 calls" (a press pins it). A again repeats. Every call row acts: buy (check, then buy), post, craft
+  (mats to Mastercraft); a hold needs no press. Flips are one line, "Buy 10 Iron Bar ≤ 9s → sell ~14s by
+  Fri · +40s", bought ones "Holding · sell Fri", skipped ones on paper "Skipped 4 flips · 4 would win".
 - **Sell**: your stuff: Post (price each, gain), Undercut, Vendor, Hold, Mail. One press, one action:
   **Post 2/6 · Mithril Bar ×20 · 31s** (Skip), **Repost** (cancels one undercut auction; back in the
   queue), **Collect** at the mailbox, **Sell** at a merchant. Price: the live lowest (your own matched),
@@ -21,9 +23,10 @@ Gold for a player with little auction-house time. Claude makes the calls, you ca
   ("+profit" when the batch pays). Then your recipes: Make ×N (what the house takes in three days), Wait, Skip,
   DE, Vendor, CD. Batches are priced on the live listings, else usual + depth. Click: the batch's mats, less
   what the account holds, go to Mastercraft's tracker. In the profession window: "Make · +45s · buy below 9s".
-- **Crates**: Waylaid Crates by cost per Merchant's Favor (crate + cheapest bundle, today's prices). Click one: its bundles, and the AH search.
-- **Writs**: Craftsman's Writs by cost per reputation (writ + the item it asks, less the coin pouch), done today last; the receipt road (crates + Forged Delivery Receipt) on top to beat.
-- **Money**: in, out, net by day; calls (wins in a row), flips, posts, stock worth; All or one character.
+- **Favor**: the receipt road on top, then the cheapest Waylaid Crates per Merchant's Favor and Craftsman's
+  Writs per reputation; "All crates", "All writs" open the full lists.
+- **Money**: gold over time (a line) and where it came from (AH, Vendor, Loot, Quests, Other); in, out,
+  net by day; calls, flips, posts, stock worth; All or one character.
   Today's money line names the session's best sale.
 - **Today's calls** (on Today): open, done, later, passed, expired; Show again; the last 7 days.
 
@@ -31,6 +34,8 @@ Mode slider on Today: **Adventure** (on your path), **Detours**, **Goblin** (eve
 
 ## Everywhere
 
+- Blackwater, the neutral house (15% cut): its prices kept apart, "Blackwater 1g 20s · 1g 2s after 15%"
+  in the tooltip, Buy's "buy here → sell Blackwater" rows (both prices under 24 h). `/goblin house`.
 - Item tooltip: Usual, Today, **Post / Hold / Vendor / DE**, Cook / Smelt, Sells Fast / Slow / ?;
   "DE 45s" when an enchanter on the account can break it.
 - Merchants: a coin and the gain on items worth reselling; **Sell 5 · 32s** beside the window
@@ -57,4 +62,4 @@ tables (Disenchant.lua, with its MIT notice), buy-below, the vendor floor, the p
 
 ## Tests
 
-Every file in `tests\`, from the addon folder: `lua5.1 tests\test_craft.lua .` (and the rest).
+Every file in `tests\`, from the addon folder: `lua5.1 tests\test_next.lua .` (and the rest).

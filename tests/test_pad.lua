@@ -138,6 +138,21 @@ opts.groups(1)
 eq(ledger.offset, 5, "a page down the recipes")
 eq(ledger.extras[1].clicks, nil, "the one profession is not clicked")
 
+-- a page with a panel on top (Today's Next): eight rows, the list scrolls at the eighth
+local paneled = Page("paneled", "rrrrrrrrrrrrrrrrrrrr")
+paneled.rows[9] = nil
+UI.Draw(paneled)
+dofile(folder .. "/Pad.lua")
+UI.AttachPad(window, pages, tabs)
+current = "paneled"
+pad:Set(paneled.rows[8])
+eq(paneled.rows[8].padEdge("down"), true, "down at the eighth row handled")
+eq(paneled.offset, 1, "the shorter list scrolled one")
+eq(pad.focus, paneled.rows[8], "the focus stays on the last frame")
+paneled.offset = 0; UI.Draw(paneled)
+opts.groups(1)
+eq(paneled.offset, 8, "a page is eight rows")
+
 -- B: a sub-list goes up, the top closes
 today.stack = { {} }
 current = "today"

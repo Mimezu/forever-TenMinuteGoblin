@@ -96,8 +96,8 @@ The analyser sees the inventory only from the last logout (none at all on the fi
 hedges with "If you have". The addon sees the bags live, so a post, hold or vendor call of an
 item held nowhere on the account is dropped before the mode cap, and the cap's four Adventure
 slots go to calls he can carry out. The Today page reads top down in the order he works:
-plan line, calls, one "Sell n" and one "Buy n" line (the bags and the buys have their own pages),
-Holding, Later, then the analyser's notes and the day's log. Calls of the kinds he ignores
+Next, Do now (the calls, each row acting), one "Sell n" and one "Buy n" line for the rest of those
+pages (the bag's own posts, deals), Flips, Hold, Later, then the money line and the day's log. Calls of the kinds he ignores
 (the analyser's `quiet`) fold into one "N more" line; Buy still lists them. Sections that open a list carry a small arrow. With no
 prices yet the one next step is on the page: "Open the auction house", then "Scan first" with
 its button.
@@ -128,6 +128,58 @@ with the plan. While a row waits for its press the addon's own queries wait (a s
 house drop the purchase). Every search's results, whoever asked (him, Auctionator, us), are read into
 the same live tiers, so a sold-out deal leaves every page at once (idea and getters from KorwinEconomy,
 MIT; the press-twice flow from Forever Profiteer's notes, written our own way).
+
+## Acting on calls (0.15.0)
+
+He plays with a pad and acted almost only on post calls; flips and buy-hold-sell calls asked for a
+detour through other pages. Now the fewest presses win:
+
+- **Next**, on top of Today, always does the top call he can carry out where he stands (`L.NextPick`):
+  at the house the Sell queue's post ("Next: Post Mithril Bar ×20 · 31s"), then Buy's press-twice
+  ("Next: Buy 10 Iron Bar ≤ 9s", then "Next: Buy 10 · ≤9s · +40s"), then a repost; a buy pressed once
+  goes on before a post, its second press being due. At the mailbox Collect, at a merchant Sell. Away,
+  the nearest errand on his map (the house with its open posts and buys, the mailbox with sales heard,
+  a seller to visit, a merchant for vendor stacks); its press pins it (the house and the mailbox where he
+  last opened them). The presses are Sell's and Buy's own functions, called from Next's OnClick: one
+  action a press, never a timer. The pad starts on Next while it can act, so A, A, A works the house.
+- **Rows act**: a buy row is Buy's check-then-buy (the same armed row as the Buy page), a post row posts
+  that item at the house, a craft row sends its batch's mats to Mastercraft, a vendor row sells at the
+  merchant, a hold row needs no press ("Hold Mithril Bar · sell ~14s by Thu").
+- **Flips read as one line**: "Buy 10 Iron Bar ≤ 9s → sell ~14s by Fri · +40s". Bought, the call keeps
+  its plan and shows as "Iron Bar ×10 · Holding · sell Fri" until its sell call arrives.
+- **Skipped flips**: the analyser follows every flip on paper (`advice.shadow`); Today shows "Skipped 4
+  flips · 4 would win · +1g 21s" under Flips (its note is then left out of the notes line). The day list
+  marks a buy he let go "Skipped", with "would +40s" when the analyser sends the call's own result. With no
+  flip today the section still says "None now" above the held lots and the proof.
+- **At the house**: when he used the window there last time (shown at the house; shut while it stays open
+  turns that off), it opens with the house, on Today with Next focused.
+
+## Money's panel (0.15.0)
+
+Gold over time is a line of plain textures (`CreateLine` segments and dots; no library): Today hour by hour
+from the purse readings MoneyLog now keeps (each hour's last, each day's last), Week / Month / All time by day.
+A day without a reading is the next day's purse less that day's net, so the line reaches back over the
+ledger's 90 days from the first day of 0.15.0. All characters sum their lines (each one's last known purse).
+Beside it, where the money came from over the same period: AH, Vendor, Loot, Quests, Other (mail and the rest),
+bars against the biggest. The In / Out list stays under it.
+
+## The Blackwater house (0.15.0)
+
+Forever has one house per region × ruleset × faction and a neutral Blackwater house with a 15% cut. What
+the client tells about it is unknown, so the addon reads every signal and keeps what it saw (`/goblin house`):
+any C_AuctionHouse getter whose name speaks of the cut, a faction or "neutral" (asked with no argument, under
+pcall), the auctioneer's faction (a goblin's is not Horde or Alliance), the zone (Booty Bay, Gadgetzan,
+Everlook), and afterwards the cut each sale's invoice paid. Without a signal it is his faction's house: a
+wrong "faction" only misses Blackwater rows, a wrong "blackwater" would hide his live prices. At Blackwater the
+live tiers serve only that house's own presses; its readings are stored apart and never become a "now".
+The flip between houses is conservative: both readings under 24 h, the other house's lowest with 3+ units
+listed, after its cut and a deposit taken high, still 15% over the buy and 50s over the lot.
+
+## Favor (0.15.0)
+
+Crates and Writs were two tabs for one goal (Merchant's Favor, then reputation). One page now: the receipt
+road on top (the row to beat), the five cheapest crates per favor, the five cheapest writs per reputation, each
+section ending in a line that opens its whole list.
 
 ## Left out, on purpose
 

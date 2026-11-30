@@ -64,7 +64,13 @@ local function InitDB()
   db = TenMinuteGoblinDB
   db.version = 1
   db.mode = L.Mode(db.mode)
-  Ensure(db, "settings", "chars", "merchants", "visited", "calls", "money", "sales", "salesByName", "seen", "keep", "lots", "farm", "demand")
+  Ensure(db, "settings", "chars", "merchants", "visited", "calls", "money", "sales", "salesByName", "seen", "keep", "lots", "farm", "demand", "houses")
+  -- 0.15.0: live readings per house (his faction's, the neutral Blackwater house)
+  Ensure(db.houses, "faction", "blackwater", "cuts")
+  for _, kind in ipairs({ "faction", "blackwater" }) do
+    Ensure(db.houses[kind], "items")
+    L.HousePrune(db.houses[kind].items, Now(), 14)
+  end
   CAP.DemandPrune(db.demand, Now())
   db.mailSeen = nil -- sales are counted when their mail is consumed (0.3.0)
   L.PruneSeen(db.seen, Now(), 14)
@@ -228,7 +234,8 @@ local function AHOpen()
 end
 G.AHOpen = AHOpen
 
-P.env.ahOpen = AHOpen
+-- (at the Blackwater house the live reads stay its own: never his faction's "now")
+P.env.ahOpen = function() return AHOpen() and G.house ~= "blackwater" end
 P.env.sales = function() return db and db.sales end
 P.env.sellPrice = G.SellPrice
 
@@ -496,6 +503,8 @@ local function TierStore(itemID, results, full, kind)
   local tiers = L.Tiers(results)
   if #tiers == 0 and full == false then return end
   G.tiers[itemID] = { list = tiers, at = Now(), basis = L.TierBasis(tiers), full = full ~= false, kind = kind }
+  -- the reading, kept per house (Blackwater's apart): tooltips, flips between houses
+  if db and db.houses[G.house] then L.HouseRecord(db.houses[G.house].items, itemID, tiers, Now()) end
   if tierBusy == itemID then tierBusy = nil end
   G.Changed("prices")
   C_Timer.After(TIER_GAP, TierNext)
@@ -504,6 +513,7 @@ end
 -- The reading Prices.lua's Now takes when it is newer than the scan: the
 -- lowest listed unit (anyone's, as Auctionator records it), nil when sold out.
 P.env.tier = function(itemID)
+  if G.house == "blackwater" then return nil end
   local t = G.tiers[itemID]
   if type(t) ~= "table" then return nil end
   local others, own = L.TierLows(t.list)
@@ -606,8 +616,139 @@ function G.FreshTier(itemID)
 end
 -- (the Craft page walks a fresh tier for a batch's reagents)
 P.env.freshTiers = function(itemID)
+  if G.house == "blackwater" then return nil end
   local t = G.FreshTier(itemID)
   return t and t.list or nil
+end
+
+---------------------------------------------------------------------------
+-- The house he stands at (0.15.0): his faction's or the neutral Blackwater
+-- house (15% cut). Read at AUCTION_HOUSE_SHOW from whatever the client
+-- tells: a C_AuctionHouse getter on the cut, the faction or "neutral" (none
+-- known on Forever yet: every such getter's answer is recorded for
+-- `/goblin house`), the auctioneer's faction (UnitFactionGroup("npc"): nil
+-- or "Neutral" for a goblin), the zone (Booty Bay, Gadgetzan, Everlook).
+-- Without a signal it is his faction's house. The cut each sale paid (the
+-- seller invoice) is counted too, to check the guess afterwards.
+---------------------------------------------------------------------------
+G.house = "faction"
+
+-- Where he stands: { map, x, y } (0..100, as waypoints take it), or nil.
+function G.HerePoint()
+  local map = C_Map and C_Map.GetBestMapForUnit and Plain(Safe(C_Map.GetBestMapForUnit, "player")) or nil
+  if type(map) ~= "number" or not C_Map.GetPlayerMapPosition then return nil end
+  local pos = Safe(C_Map.GetPlayerMapPosition, map, "player")
+  local x, y
+  if type(pos) == "table" and type(pos.GetXY) == "function" then x, y = Safe(pos.GetXY, pos) end
+  x, y = tonumber(Plain(x)), tonumber(Plain(y))
+  if not (x and y) or (x == 0 and y == 0) then return nil end
+  return { map = map, x = x * 100, y = y * 100 }
+end
+
+local function ProbeValue(v)
+  v = Plain(v)
+  local t = type(v)
+  if t == "number" or t == "boolean" then return v end
+  if t == "string" then return v:sub(1, 40) end
+  return nil
+end
+
+-- Every C_AuctionHouse getter whose name speaks of the cut, a faction or
+-- neutral, asked with no argument (read-only, under pcall). Returns the
+-- answers by name, and api (a neutral flag) and cut when one says so.
+local function HouseProbe()
+  local found, api, cut = {}, nil, nil
+  if type(C_AuctionHouse) ~= "table" then return found end
+  for name, fn in pairs(C_AuctionHouse) do
+    local lower = type(name) == "string" and name:lower() or ""
+    if type(fn) == "function" and (lower:match("^get") or lower:match("^is") or lower:match("^has"))
+      and (lower:find("cut", 1, true) or lower:find("faction", 1, true) or lower:find("neutral", 1, true) or lower:find("consignment", 1, true)) then
+      local v = Safe(fn)
+      if type(v) == "table" then
+        local parts = {}
+        for k, x in pairs(v) do
+          local pv = ProbeValue(x)
+          if type(k) == "string" and pv ~= nil then
+            parts[#parts + 1] = k .. "=" .. tostring(pv)
+            local lk = k:lower()
+            if type(pv) == "boolean" and lk:find("neutral", 1, true) then api = pv end
+            if type(pv) == "number" and (lk:find("cut", 1, true) or lk:find("consignment", 1, true)) then cut = pv end
+          end
+        end
+        found[name] = "{" .. table.concat(parts, ","):sub(1, 60) .. "}"
+      else
+        local pv = ProbeValue(v)
+        found[name] = pv == nil and "nil" or pv
+        if type(pv) == "boolean" and lower:find("neutral", 1, true) then api = pv end
+        if type(pv) == "number" and (lower:find("cut", 1, true) or lower:find("consignment", 1, true)) then cut = pv end
+      end
+    end
+  end
+  return found, api, cut
+end
+
+function G.DetectHouse()
+  local probe, api, cut = HouseProbe()
+  local npcFaction = Plain(Safe(UnitFactionGroup, "npc"))
+  local s = { api = api, cut = cut, npcFaction = type(npcFaction) == "string" and npcFaction or nil,
+    zone = Plain(Safe(GetRealZoneText)) or Plain(Safe(GetZoneText)), subzone = Plain(Safe(GetSubZoneText)) }
+  if type(s.zone) ~= "string" then s.zone = nil end
+  if type(s.subzone) ~= "string" then s.subzone = nil end
+  local kind, why = L.HouseKind(s)
+  G.house = kind
+  local here = G.HerePoint()
+  local map = here and here.map
+  local npcName = Plain(Safe(UnitName, "npc"))
+  db.houses.last = { kind = kind, why = why, at = Now(), npc = L.NpcID(Plain(Safe(UnitGUID, "npc"))),
+    npcName = type(npcName) == "string" and npcName or nil, npcFaction = s.npcFaction or Plain(npcFaction),
+    zone = s.zone, subzone = s.subzone, map = map, probe = probe, cut = cut, api = api }
+  -- where this house stands: the Next press's "AH" errand pins it
+  if here then
+    here.zone, here.t = s.zone, Now()
+    db.houses[kind].where = here
+  end
+  if db.settings.debug then Print("House " .. kind .. " (" .. why .. ")") end
+  return kind, why
+end
+
+-- The cut where he stands: 15% at Blackwater, else his faction's 5%.
+function G.Cut()
+  return (G.house == "blackwater" and AHOpen()) and L.BLACKWATER_CUT or L.AH_CUT
+end
+
+-- Where his faction's auction house stands (the last one he opened), or nil.
+function G.HouseWhere(kind)
+  local rec = db and db.houses[kind or "faction"]
+  return rec and rec.where or nil
+end
+
+-- Flips between the houses, while he stands at one: buy here at the live
+-- low, sell at the other house's low (both readings under 24 h) after its
+-- cut and deposit (Blackwater's deposit taken as twice his faction's: not
+-- measured yet). Never an item the analyser says no to or a "?" item.
+-- Returns { { id, name, here, there, flip = L.HouseFlip(...) } }, best first.
+function G.HouseFlips()
+  local out = {}
+  if not (db and AHOpen()) then return out end
+  local hereKind = G.house
+  local thereKind = hereKind == "blackwater" and "faction" or "blackwater"
+  local here, there = db.houses[hereKind].items, db.houses[thereKind].items
+  local rules = G.Rules()
+  local now = Now()
+  for id, rec in pairs(here) do
+    local other = there[id]
+    if type(id) == "number" and other and not G.NoBuy(id) and L.TrustOK(P.DataItem(id)) then
+      local deposit = L.PostDeposit(G.SellPrice(id), 1, 24, rules) or 0
+      if thereKind == "blackwater" then deposit = deposit * 2 end
+      local flip = L.HouseFlip(rec, other, { now = now, cut = thereKind == "blackwater" and L.BLACKWATER_CUT or L.AH_CUT,
+        deposit = deposit, minGain = rules.minLot or 2000 })
+      if flip then
+        table.insert(out, { id = id, name = G.ItemName(id), here = hereKind, there = thereKind, flip = flip })
+      end
+    end
+  end
+  table.sort(out, function(a, b) return a.flip.gain > b.flip.gain end)
+  return out
 end
 
 -- Ask the house for one item now (the Sell page's press before a post):
@@ -660,7 +801,8 @@ local function HookAuctionator()
   if api and api.RegisterForDBUpdate then
     Safe(api.RegisterForDBUpdate, P.ID, function()
       P.Invalidate()
-      P.Touch(Now())
+      -- (a search at the Blackwater house is not his faction's price: no live stamp)
+      if not (G.house == "blackwater" and AHOpen()) then P.Touch(Now()) end
       scan.dirty = true
       G.Changed("prices")
       -- the lists follow at once: a fresh scan, then the window and tracker
@@ -816,6 +958,7 @@ local function OnPost(location, index, qty, a, b, commodity)
   table.insert(pendingPosts, {
     item = itemID, key = (keys and keys[1]) or tostring(itemID), link = link, qty = qty, stack = qty,
     unit = unit, bid = bid, buyout = buyout, dur = dur, dep = dep, est = est, t = Now(),
+    house = G.house == "blackwater" and "blackwater" or nil,
   })
   while #pendingPosts > 40 do table.remove(pendingPosts, 1) end
 end
@@ -901,8 +1044,14 @@ function G.SnapshotAuctions()
       end
     end
   end
-  me.inventory.auctions = auctions
-  me.inventory.updated.auctions = now
+  -- (the Blackwater house's own list apart: his faction's auctions stay counted)
+  if G.house == "blackwater" then
+    me.inventory.bwAuctions = auctions
+    me.inventory.updated.bwAuctions = now
+  else
+    me.inventory.auctions = auctions
+    me.inventory.updated.auctions = now
+  end
   G.owned = owned
   G.Changed("inventory")
   G.CheckPostCalls()
@@ -1125,6 +1274,9 @@ local function ConsumeMail(m)
   if m.invoiceType == "seller" and m.itemName then
     local sale = M.SaleFromInvoice(m.bid, m.buyout, m.deposit, m.consignment, m.count, m.money)
     local itemID = m.itemID or ResolveName(m.itemName)
+    -- the cut the house took, in percent (5 at his faction's, 15 at Blackwater): which house sold it
+    local cutPct = (sale.gross > 0 and sale.cut > 0) and math.floor(sale.cut * 100 / sale.gross + 0.5) or nil
+    if cutPct then db.houses.cuts[cutPct] = (db.houses.cuts[cutPct] or 0) + 1 end
     if sale.moneyIn > 0 then
       local store, day = G.MoneyStore(), M.Day(now)
       -- its purse delta, when it settled first, comes back out
@@ -1150,7 +1302,7 @@ local function ConsumeMail(m)
       G.LinkSale(itemID, sale.gross, sale.count, sale.net)
       -- a commodity sells in parts: the post closes when every unit is gone
       local basis = CAP.LotConsume(db.lots, itemID, sale.count)
-      M.PostSale(me.posts, itemID, sale.count, now, { got = sale.gross, net = sale.net, dep = sale.refund, est = nil, unit = sale.unit, basis = basis > 0 and basis or nil })
+      M.PostSale(me.posts, itemID, sale.count, now, { got = sale.gross, net = sale.net, dep = sale.refund, est = nil, unit = sale.unit, basis = basis > 0 and basis or nil, cutPct = cutPct })
     end
     return true
   elseif m.invoiceType == "buyer" and m.itemName then
@@ -2330,6 +2482,15 @@ function G.SetCallState(callId, state, extra)
         if id ~= callId then L.SetCallState(db.calls, id, state, Now(), extra) end
       end
     end
+    -- a flip bought: its sell plan stays with it ("Holding · sell Fri")
+    if call.call == callId and state == "done" and L.IsFlip(call) then
+      local merged = {}
+      for k, v in pairs(extra or {}) do merged[k] = v end
+      if merged.sellAt == nil then merged.sellAt = tonumber(call.sellAt) end
+      if merged.sellBy == nil then merged.sellBy = call.sellBy end
+      merged.flip = true
+      extra = merged
+    end
   end
   local o = L.SetCallState(db.calls, callId, state, Now(), extra)
   if o and state == "done" and o.from and type(db.calls[o.from]) == "table" then
@@ -2380,8 +2541,9 @@ end
 function G.CheckPostCalls()
   local mine = G.Calls()
   for _, call in ipairs(mine) do
-    if call.act == "post" and call.done == nil and call.id and me.inventory.auctions[call.id] then
-      G.SetCallState(call.call, "done", { id = call.id, qty = me.inventory.auctions[call.id].n })
+    local listed = call.id and (me.inventory.auctions[call.id] or (me.inventory.bwAuctions or {})[call.id])
+    if call.act == "post" and call.done == nil and listed then
+      G.SetCallState(call.call, "done", { id = call.id, qty = listed.n })
     end
   end
 end
@@ -2503,6 +2665,7 @@ local function OnMoney()
   local delta = money - session.money
   session.money = money
   me.gold = money
+  M.GoldSample(G.MoneyStore(), Now(), money)
   if delta == 0 then return end
   if pendingMoney then
     pendingMoney.delta = pendingMoney.delta + delta
@@ -2628,6 +2791,8 @@ local function TooltipLine(tooltip, link)
   if level then table.insert(parts, "Sells " .. L.SellsWord(level)) end
   tooltip:AddLine("|cffffd200Goblin|r  " .. table.concat(parts, "  \194\183  "))
   if de then tooltip:AddLine("|cff808080DE " .. L.Money(de) .. "|r") end
+  local bw = L.BlackwaterLine(db.houses.blackwater.items[itemID], Now())
+  if bw then tooltip:AddLine("|cffc7c7cf" .. bw .. "|r") end
   local item = P.DataItem(itemID)
   local note = L.ItemNote(item)
   if note then tooltip:AddLine("|cff808080" .. note .. "|r") end
@@ -2689,6 +2854,8 @@ function handlers.PLAYER_LOGIN()
   session.loginTime = GetTime()
   session.money = GetMoney()
   session.startMoney = session.money
+  me.gold = session.money
+  M.GoldSample(G.MoneyStore(), Now(), session.money)
   HookAuctionator()
   HookMoneySources()
   HookPosting()
@@ -2728,7 +2895,12 @@ function handlers.PLAYER_LEVEL_UP() C_Timer.After(1, G.SnapshotCharacter) end
 function handlers.SKILL_LINES_CHANGED() C_Timer.After(1, G.SnapshotCharacter) end
 function handlers.ZONE_CHANGED_NEW_AREA() C_Timer.After(1, G.SnapshotCharacter) end
 
-function handlers.MAIL_SHOW() ctx.mail = true end
+function handlers.MAIL_SHOW()
+  ctx.mail = true
+  -- the mailbox he used last: the Next press's "Mailbox" errand pins it
+  local here = G.HerePoint()
+  if here then db.houses.mailWhere = here end
+end
 function handlers.MAIL_CLOSED() ctx.mail = false; mailCache = {}; taking = nil end
 function handlers.MAIL_INBOX_UPDATE()
   G.SnapshotMailItems()
@@ -2788,6 +2960,7 @@ end
 function handlers.AUCTION_HOUSE_SHOW()
   ctx.ah = true
   AHButton()
+  Safe(G.DetectHouse)
   P.Invalidate()
   G.tiers = {}
   C_Timer.After(4, G.FetchTiers)
@@ -2948,12 +3121,29 @@ SlashCmdList.TENMINUTEGOBLIN = function(text)
     else
       Print("Keep: link an item")
     end
+  elseif text == "house" then
+    -- what the last auction house told: which house, and why (docs/DESIGN.md)
+    local last = db.houses.last
+    if type(last) == "table" then
+      Print("House " .. tostring(last.kind) .. " \194\183 " .. tostring(last.why) .. " \194\183 " .. tostring(last.npcName or "?")
+        .. " (" .. tostring(last.npcFaction or "no faction") .. ") \194\183 " .. tostring(last.subzone or "") .. " " .. tostring(last.zone or ""))
+      local found = {}
+      for name, v in pairs(last.probe or {}) do table.insert(found, name .. "=" .. tostring(v)) end
+      table.sort(found)
+      Print("API: " .. (#found > 0 and table.concat(found, ", ") or "nothing on cut / faction / neutral"))
+    else
+      Print("House: open an auction house first")
+    end
+    local cuts = {}
+    for pct, n in pairs(db.houses.cuts or {}) do table.insert(cuts, pct .. "% x" .. n) end
+    table.sort(cuts)
+    if #cuts > 0 then Print("Cuts seen: " .. table.concat(cuts, ", ")) end
   elseif text == "briefing" or text == "tooltip" then
     db.settings[text] = not db.settings[text]
     Print(text .. " " .. (db.settings[text] and "on" or "off"))
   elseif text == "help" then
-    Print("/goblin today | sell | buy | craft | money | scan | tracker | briefing | tooltip")
-  elseif text ~= "" and ({ today = 1, sell = 1, buy = 1, deals = 1, vendor = 1, craft = 1, ledger = 1, money = 1 })[text] then
+    Print("/goblin today | sell | buy | craft | favor | money | scan | tracker | briefing | tooltip | house")
+  elseif text ~= "" and ({ today = 1, sell = 1, buy = 1, deals = 1, vendor = 1, craft = 1, ledger = 1, favor = 1, crates = 1, writs = 1, money = 1 })[text] then
     G.Open(text)
   else
     G.Toggle()

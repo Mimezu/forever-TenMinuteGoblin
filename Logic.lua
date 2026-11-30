@@ -1458,11 +1458,15 @@ function L.Sentence(call, name, fc)
   local price = type(call.price) == "number" and call.price > 0 and L.RoundMoney(call.price) or nil
   local text
   if act == "buy" then
-    text = "Buy " .. qty .. name .. (price and (" under " .. price) or "")
     local target = tonumber(call.sellAt) or (fc and fc.target)
     if target then
+      -- a flip, the whole trade on one line: "Buy 10 Iron Bar ≤ 9s → sell ~14s by Fri · +40s"
       local by = L.DayName(call.sellBy or (fc and fc.by))
-      text = text .. " \194\183 sell ~" .. L.RoundMoney(target) .. (by and (" " .. by) or "")
+      text = "Buy " .. qty .. name .. (price and (" \226\137\164 " .. price) or "")
+        .. " \226\134\146 sell ~" .. L.RoundMoney(target) .. (by and (" by " .. by) or "")
+      if type(call.gain) == "number" and call.gain > 0 then text = text .. " \194\183 " .. L.RoundGain(call.gain) end
+    else
+      text = "Buy " .. qty .. name .. (price and (" under " .. price) or "")
     end
   elseif act == "post" then
     text = "Post " .. qty .. name .. (price and (" at " .. price) or "")
@@ -1472,7 +1476,7 @@ function L.Sentence(call, name, fc)
     local target = tonumber(call.sellAt) or (fc and fc.target)
     if target then
       local by = L.DayName(call.by or call.sellBy or (fc and fc.by))
-      text = text .. " \194\183 ~" .. L.RoundMoney(target) .. (by and (" " .. by) or "")
+      text = text .. " \194\183 sell ~" .. L.RoundMoney(target) .. (by and (" by " .. by) or "")
     end
   elseif act == "vendor" then
     text = "Sell " .. qty .. name .. " to a vendor"
@@ -1548,6 +1552,7 @@ function L.CraftCheck(calls, ledgerRows)
       if row and not analyserNo and (row.signal == "Make" or row.signal == "Skill-up") then
         call.gain = (row.profit or 0) * ((type(call.qty) == "number" and call.qty > 0) and call.qty or 1)
         call.verdict = row.signal
+        call.craft = row   -- the row's press tracks its mats (0.15.0)
         table.insert(kept, call)
       else
         hidden = hidden + 1
@@ -2183,13 +2188,13 @@ function L.StockWorth(held, price)
   return math.floor(total), n
 end
 
--- Units bought for a call and not sold yet: { { call, id, qty, paid } },
--- biggest first.
+-- Units bought for a call and not sold yet: { { call, id, qty, paid, sellAt,
+-- sellBy } } (the flip's terms, kept when it was done), biggest first.
 function L.Holding(outcomes)
   local list = {}
   for callId, o in pairs(outcomes or {}) do
     if type(o) == "table" and (o.state == "done" or (o.bought or 0) > 0) and type(o.paid) == "number" and o.paid > 0 and not o.sold and o.from == nil then
-      table.insert(list, { call = callId, id = o.id, qty = o.qty or 1, paid = o.paid })
+      table.insert(list, { call = callId, id = o.id, qty = o.qty or 1, paid = o.paid, sellAt = tonumber(o.sellAt), sellBy = o.sellBy })
     end
   end
   table.sort(list, function(a, b) return a.paid > b.paid end)
@@ -2312,9 +2317,12 @@ function L.Holdings(inventory, itemID, noAuctions)
       total = total + map[itemID]
     end
   end
-  local auctions = inventory.auctions
-  if not noAuctions and type(auctions) == "table" and type(auctions[itemID]) == "table" then
-    total = total + (auctions[itemID].n or 0)
+  -- his faction's house and the Blackwater house (0.15.0: kept apart)
+  for _, place in ipairs({ "auctions", "bwAuctions" }) do
+    local auctions = inventory[place]
+    if not noAuctions and type(auctions) == "table" and type(auctions[itemID]) == "table" then
+      total = total + (auctions[itemID].n or 0)
+    end
   end
   return total
 end
@@ -2938,6 +2946,207 @@ function L.RecipeBySpell(books, spellID, spellName)
     end
   end
   return nil
+end
+
+---------------------------------------------------------------------------
+-- 0.15.0: act on calls (the Next press, flip lines, skipped flips), the
+-- Blackwater house (its own prices, its cut, the flip between houses)
+---------------------------------------------------------------------------
+
+-- A flip: a buy call with a sell plan ("sell later", sellAt).
+function L.IsFlip(call)
+  if type(call) ~= "table" then return false end
+  local act = call.act or L.ADVICE_ACTS[call.key]
+  return act == "buy" and (call.hold == "sell later" or tonumber(call.sellAt) ~= nil)
+end
+
+-- A bought flip until its sell call arrives: "Holding · sell Fri".
+function L.HoldingText(h, dateFn)
+  local by = L.DayName(type(h) == "table" and h.sellBy or nil, dateFn)
+  return "Holding" .. (by and (" \194\183 sell " .. by) or "")
+end
+
+-- The analyser's skipped flips on paper (advice.shadow = { n, wins, gold,
+-- best = { name, gold } }): "Skipped 5 flips · 3 would win · +2g 10s"; nil
+-- while none resolved.
+function L.ShadowLine(shadow)
+  if type(shadow) ~= "table" then return nil end
+  local n = tonumber(shadow.n)
+  if not n or n <= 0 then return nil end
+  local gold = tonumber(shadow.gold)
+  return "Skipped " .. n .. (n == 1 and " flip" or " flips") .. " \194\183 " .. (tonumber(shadow.wins) or 0) .. " would win"
+    .. (gold and (" \194\183 " .. L.RoundGain(gold)) or "")
+end
+
+-- The same line in the analyser's notes (it writes one too): left out where
+-- the page shows its own.
+function L.IsShadowNote(note)
+  return type(note) == "string" and note:match("^Skipped %d+ flip") ~= nil
+end
+
+-- One skipped flip's proof, when the analyser sends it per call
+-- (advice.shadow.calls[callId] = gold | { gold, state }): "would +40s".
+function L.ShadowCall(shadow, callId)
+  local calls = type(shadow) == "table" and type(shadow.calls) == "table" and shadow.calls or nil
+  local e = calls and callId and calls[callId]
+  local gold, state
+  if type(e) == "number" then gold = e elseif type(e) == "table" then gold, state = tonumber(e.gold), e.state end
+  if state == "missed" or state == "open" or type(gold) ~= "number" then return nil end
+  return gold >= 0 and ("would " .. L.RoundGain(gold)) or ("would lose " .. L.RoundMoney(-gold))
+end
+
+-- The errand nearest to him: one on his map by distance (coordinates 0..1
+-- or 0..100), else the first. errands = { { kind, point = { map, x, y } } }.
+local function Unit(v) v = tonumber(v); if v and v > 1 then v = v / 100 end; return v end
+function L.NearestErrand(errands, here)
+  local best, bestD
+  local hx, hy = here and Unit(here.x), here and Unit(here.y)
+  for _, e in ipairs(errands or {}) do
+    local p = e.point
+    if hx and hy and type(p) == "table" and p.map and here.map == p.map and Unit(p.x) and Unit(p.y) then
+      local d = (Unit(p.x) - hx) ^ 2 + (Unit(p.y) - hy) ^ 2
+      if bestD == nil or d < bestD then best, bestD = e, d end
+    end
+  end
+  return best or (errands and errands[1]) or nil
+end
+
+-- The Next press: the top call he can carry out where he stands.
+-- ctx = { combat, ah, mail, merchant,
+--   post = { name, qty, price, priced } (the Sell queue's head),
+--   buy = { name, qty, max, armed = label | nil, ready } (the Buy press's target),
+--   repost = { name, qty }, collect = { label, ready } (at the mailbox),
+--   vendor = { label } (at a merchant),
+--   errands = { { kind = "ah" | "mail" | "vendor" | "visit", n, name, point } }, here = { map, x, y } }.
+-- Returns { kind, label, ready, errand }. A buy pressed once goes on before a
+-- post (its second press is due); at the house posts come first, then buys.
+L.NEXT = "Next: "
+function L.NextPick(ctx)
+  ctx = ctx or {}
+  local DOT, TIMES = " \194\183 ", "\195\151"
+  if ctx.combat then return { kind = "combat", label = "In combat", ready = false } end
+  local function Lot(name, qty) return (name or "?") .. ((tonumber(qty) or 1) > 1 and (" " .. TIMES .. qty) or "") end
+  if ctx.ah then
+    local buy = ctx.buy
+    if buy and buy.armed then return { kind = "buy", label = L.NEXT .. buy.armed, ready = buy.ready ~= false } end
+    local post = ctx.post
+    if post then
+      return { kind = "post", ready = true,
+        label = L.NEXT .. "Post " .. Lot(post.name, post.qty) .. DOT .. ((post.priced and post.price) and L.RoundMoney(post.price) or "\226\128\166") }
+    end
+    if buy then
+      return { kind = "buy", ready = true, label = L.NEXT .. "Buy " .. ((tonumber(buy.qty) or 0) > 0 and (buy.qty .. " ") or "") .. (buy.name or "?")
+        .. (buy.max and (" \226\137\164 " .. L.RoundMoney(buy.max)) or "") }
+    end
+    if ctx.repost then return { kind = "repost", ready = true, label = L.NEXT .. "Repost " .. Lot(ctx.repost.name, ctx.repost.qty) } end
+  end
+  if ctx.mail and ctx.collect then return { kind = "collect", label = L.NEXT .. ctx.collect.label, ready = ctx.collect.ready ~= false } end
+  if ctx.merchant and ctx.vendor then return { kind = "vendor", label = L.NEXT .. ctx.vendor.label, ready = true } end
+  -- away (or nothing left here): the nearest errand worth a walk
+  local list = {}
+  for _, e in ipairs(ctx.errands or {}) do
+    if not ((e.kind == "ah" and ctx.ah) or (e.kind == "mail" and ctx.mail) or (e.kind == "vendor" and ctx.merchant)) then list[#list + 1] = e end
+  end
+  local e = L.NearestErrand(list, ctx.here)
+  if not e then return { kind = "none", label = "Nothing now", ready = false } end
+  local n = tonumber(e.n) or 0
+  local words = {
+    ah = "AH" .. DOT .. n .. (n == 1 and " call" or " calls"),
+    mail = "Mailbox" .. DOT .. (n > 0 and (n .. " sold") or "mail"),
+    vendor = "Vendor" .. DOT .. n .. (n == 1 and " item" or " items"),
+    visit = "Visit " .. (e.name or "?"),
+  }
+  return { kind = "go", errand = e, label = L.NEXT .. (words[e.kind] or (e.name or "?")), ready = e.point ~= nil }
+end
+
+-- The house he stands at: "blackwater" (the neutral house, 15% cut) or
+-- "faction", and the signal that said so. s = { api = true | false | nil
+-- (a client function that says neutral), cut (a cut the client reports,
+-- 0.15 or 15), npcFaction (UnitFactionGroup of the auctioneer), zone,
+-- subzone }. Conservative: without a signal it is his faction's house.
+L.BLACKWATER_CUT = 0.85
+L.NEUTRAL_PLACES = { "Booty Bay", "Gadgetzan", "Everlook", "Blackwater" }
+function L.HouseKind(s)
+  s = type(s) == "table" and s or {}
+  if s.api == true then return "blackwater", "api" end
+  if s.api == false then return "faction", "api" end
+  local cut = tonumber(s.cut)
+  if cut and cut > 1 then cut = cut / 100 end
+  if cut and cut >= 0.1 and cut < 1 then return "blackwater", "cut" end
+  if cut and cut > 0 and cut < 0.1 then return "faction", "cut" end
+  local npc = s.npcFaction
+  if npc == "Horde" or npc == "Alliance" then return "faction", "npc" end
+  local place
+  for _, text in ipairs({ s.subzone or false, s.zone or false }) do
+    if type(text) == "string" then
+      for _, p in ipairs(L.NEUTRAL_PLACES) do if text:find(p, 1, true) then place = p end end
+    end
+  end
+  if npc == "Neutral" then return "blackwater", "npc" .. (place and (", " .. place) or "") end
+  if place then return "blackwater", place end
+  return "faction", "default"
+end
+
+-- One house reading from live tiers: { low = others' lowest (nil: sold
+-- out), q = others' units listed, at }, stored by item.
+function L.HouseRecord(store, itemID, tiers, now)
+  if type(store) ~= "table" or type(itemID) ~= "number" then return nil end
+  local low = L.TierLows(tiers)
+  local q = 0
+  for _, t in ipairs(tiers or {}) do q = q + (t.qty or 1) - math.min(t.qty or 1, tonumber(t.own) or 0) end
+  local rec = { low = low, q = q, at = now }
+  store[itemID] = rec
+  return rec
+end
+
+-- Readings older than `days` (14) go.
+function L.HousePrune(store, now, days)
+  if type(store) ~= "table" or type(now) ~= "number" then return store end
+  local cutoff = now - (days or 14) * L.DAY
+  for id, rec in pairs(store) do
+    if type(rec) ~= "table" or (tonumber(rec.at) or 0) < cutoff then store[id] = nil end
+  end
+  return store
+end
+
+function L.HouseFresh(rec, now, maxAge)
+  return type(rec) == "table" and type(rec.at) == "number" and type(now) == "number" and (now - rec.at) <= (maxAge or L.DAY)
+end
+
+-- Buy here, sell at the other house. here / there = house readings (both
+-- under 24 h). The sale matches there's lowest after its cut and the post
+-- deposit; the buy may cost at most that net over 1 + margin (15%); a lot is
+-- a quarter of what there lists (at most 20), never off a lone listing, and
+-- worth minGain (20s). opts = { now, cut (there's), deposit (per unit there),
+-- margin, minGain, minListed (3), lot (20), maxAge }. Returns nil or
+-- { max, qty, buy, sellAt, net, gain }.
+function L.HouseFlip(here, there, opts)
+  opts = opts or {}
+  local now = opts.now
+  if not (L.HouseFresh(here, now, opts.maxAge) and L.HouseFresh(there, now, opts.maxAge)) then return nil end
+  local buy, sell = tonumber(here.low), tonumber(there.low)
+  if not (buy and sell and buy > 0 and sell > 0) then return nil end
+  local listed = tonumber(there.q) or 0
+  if listed < (opts.minListed or 3) then return nil end
+  local net = math.floor(sell * (opts.cut or L.AH_CUT)) - math.ceil(tonumber(opts.deposit) or 0)
+  local max = math.floor(net / (1 + (opts.margin or 0.15)))
+  if max <= 0 or buy > max then return nil end
+  local qty = math.min(opts.lot or 20, math.max(1, math.floor(listed / 4)))
+  if tonumber(here.q) and here.q > 0 then qty = math.min(qty, here.q) end
+  local gain = (net - buy) * qty
+  if gain < (opts.minGain or 2000) then return nil end
+  return { max = max, qty = qty, buy = buy, sellAt = sell, net = net, gain = gain }
+end
+
+-- The item tooltip's Blackwater line: "Blackwater 1g 20s · 1g 2s after 15% · 3h";
+-- "Blackwater sold out · 3h". nil without a reading under maxAge (7 days).
+function L.BlackwaterLine(rec, now, cut, maxAge)
+  if not L.HouseFresh(rec, now, maxAge or 7 * L.DAY) then return nil end
+  local age = L.AgeText(now - rec.at)
+  if type(rec.low) ~= "number" then return "Blackwater sold out \194\183 " .. age end
+  cut = cut or L.BLACKWATER_CUT
+  return "Blackwater " .. L.Money(rec.low) .. " \194\183 " .. L.Money(math.floor(rec.low * cut)) .. " after "
+    .. math.floor((1 - cut) * 100 + 0.5) .. "% \194\183 " .. age
 end
 
 return L

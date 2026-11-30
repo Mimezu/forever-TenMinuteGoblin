@@ -664,4 +664,131 @@ function M.SaleGuess(posts, itemID, now, cut, window)
   return { post = p, qty = qty, gross = gross, net = math.floor(gross * cut), exact = gone ~= nil }
 end
 
+---------------------------------------------------------------------------
+-- 0.15.0: gold over time and where it came from
+---------------------------------------------------------------------------
+
+M.KEEP_HOURS = 48    -- hourly gold readings this long (Today's line)
+M.KEEP_EOD = 400     -- a day's last gold reading this long
+
+-- A purse reading: the hour's last value and the day's last value.
+function M.GoldSample(store, t, gold)
+  if type(gold) ~= "number" or type(t) ~= "number" then return false end
+  store = M.Fresh(store)
+  if type(store.hours) ~= "table" then store.hours = {} end
+  if type(store.eod) ~= "table" then store.eod = {} end
+  local hour, day = math.floor(t / 3600), M.Day(t)
+  store.hours[hour] = gold
+  store.eod[day] = gold
+  for h in pairs(store.hours) do if type(h) ~= "number" or h < hour - M.KEEP_HOURS then store.hours[h] = nil end end
+  for d in pairs(store.eod) do if type(d) ~= "number" or d < day - M.KEEP_EOD then store.eod[d] = nil end end
+  return true
+end
+
+-- A day's net (in minus out), 0 without a bucket.
+function M.DayNet(store, day)
+  local bucket = type(store) == "table" and type(store.days) == "table" and store.days[day] or nil
+  local net = 0
+  for k, v in pairs(type(bucket) == "table" and bucket or {}) do
+    if type(v) == "number" then net = net + (k:sub(1, 3) == "in:" and v or -v) end
+  end
+  return net
+end
+
+-- Gold at the end of each day from fromDay (nil: the oldest day known) to
+-- today, oldest first: { { key = day, gold } }. Today's is the purse now;
+-- a day without a reading is the next day's less that day's net.
+function M.GoldLine(store, gold, fromDay, today)
+  store = M.Fresh(store)
+  local eod = type(store.eod) == "table" and store.eod or {}
+  local g = type(gold) == "number" and gold or eod[today]
+  if type(g) ~= "number" or type(today) ~= "number" then return {} end
+  if fromDay == nil then
+    fromDay = today
+    for d in pairs(store.days) do if type(d) == "number" and d < fromDay then fromDay = d end end
+    for d in pairs(eod) do if type(d) == "number" and d < fromDay then fromDay = d end end
+    fromDay = math.max(fromDay, today - M.KEEP_EOD)
+  end
+  local points = { { key = today, gold = g } }
+  for day = today - 1, fromDay, -1 do
+    g = eod[day] or (g - M.DayNet(store, day + 1))
+    table.insert(points, 1, { key = day, gold = g })
+  end
+  return points
+end
+
+-- Today hour by hour: the day's opening gold, then each hour's last reading
+-- (the one before where none), the purse now last. now = time().
+function M.HourLine(store, gold, now)
+  store = M.Fresh(store)
+  if type(gold) ~= "number" or type(now) ~= "number" then return {} end
+  local hours = type(store.hours) == "table" and store.hours or {}
+  local eod = type(store.eod) == "table" and store.eod or {}
+  local today = M.Day(now)
+  local h0, h1 = today * 24, math.floor(now / 3600)
+  local open = eod[today - 1] or (gold - M.DayNet(store, today))
+  local points = { { key = h0 - 1, gold = open } }
+  local prev = open
+  for h = h0, h1 do
+    prev = hours[h] or prev
+    points[#points + 1] = { key = h, gold = prev }
+  end
+  points[#points].gold = gold
+  return points
+end
+
+-- Several characters' lines as one: summed by key, each line carrying its
+-- last value forward (and its first value back) where it has no point.
+function M.SumLines(lines)
+  local keys, seen = {}, {}
+  for _, line in ipairs(lines or {}) do
+    for _, p in ipairs(line) do if not seen[p.key] then seen[p.key] = true; keys[#keys + 1] = p.key end end
+  end
+  table.sort(keys)
+  local out = {}
+  for _, k in ipairs(keys) do
+    local total = 0
+    for _, line in ipairs(lines) do
+      local v = line[1] and line[1].gold or 0
+      for _, p in ipairs(line) do if p.key <= k then v = p.gold else break end end
+      total = total + v
+    end
+    out[#out + 1] = { key = k, gold = total }
+  end
+  return out
+end
+
+-- Where the money came from: AH, vendor, loot, quests, other (mail and the
+-- rest), every source even at zero. Returns the list { key, label, amount,
+-- share } and the total.
+M.SOURCES = {
+  { key = "ah", label = "AH", cats = { "ah" } },
+  { key = "vendor", label = "Vendor", cats = { "vendor" } },
+  { key = "loot", label = "Loot", cats = { "loot" } },
+  { key = "quest", label = "Quests", cats = { "quest" } },
+  { key = "other", label = "Other", cats = { "mail", "other" } },
+}
+function M.Sources(sum)
+  local cats = type(sum) == "table" and sum.cats or {}
+  local list, total = {}, 0
+  for _, s in ipairs(M.SOURCES) do
+    local amount = 0
+    for _, c in ipairs(s.cats) do amount = amount + (cats["in:" .. c] or 0) end
+    total = total + amount
+    list[#list + 1] = { key = s.key, label = s.label, amount = amount }
+  end
+  for _, s in ipairs(list) do s.share = total > 0 and s.amount / total or 0 end
+  return list, total
+end
+
+-- A line's low and high (for the chart's scale); nil, nil when empty.
+function M.Range(points)
+  local lo, hi
+  for _, p in ipairs(points or {}) do
+    if lo == nil or p.gold < lo then lo = p.gold end
+    if hi == nil or p.gold > hi then hi = p.gold end
+  end
+  return lo, hi
+end
+
 return M

@@ -1,5 +1,6 @@
 -- The pad in the window (MimezuPad, docs/PAD.md): out of combat, navigation
--- only. The list is 9 row frames over a longer list, so up / down at its edge
+-- only. The list is 9 row frames (fewer under a page's panel: Today's Next,
+-- Money's chart) over a longer list, so up / down at its edge
 -- scroll it (padEdge), and L2 / R2 step its sections, a page, the profession
 -- or the period. X is a call's Done.
 local G = TenMinuteGoblin
@@ -10,7 +11,8 @@ local DIR = { up = -1, down = 1 }
 
 function UI.AttachPad(window, pages, tabs)
   if type(MimezuPad) ~= "table" or type(MimezuPad.Attach) ~= "function" then return end
-  local ROWS = UI.ROWS
+  -- the rows a page shows (a page with a panel on top shows fewer)
+  local function Rows(page) return #page.rows end
   local pad
   local pending -- the control the next Rescope starts on (after L2 / R2)
 
@@ -44,7 +46,7 @@ function UI.AttachPad(window, pages, tabs)
       local step = DIR[dir]
       local page = row:GetParent()
       if not (step and row.model and page.view) then return false end
-      local offset, t = L.PadStep(Models(page), page.offset or 0, ROWS, page.offset + row.slot, step)
+      local offset, t = L.PadStep(Models(page), page.offset or 0, Rows(page), page.offset + row.slot, step)
       if not offset then return false end
       if offset ~= page.offset then page.offset = offset; UI.Draw(page) end
       local target = page.rows[t - page.offset]
@@ -84,7 +86,7 @@ function UI.AttachPad(window, pages, tabs)
     if not page then return false end
     local buttons = Buttons(page, key)
     if buttons then return true end
-    return (L.PadGroups(Models(page), ROWS))
+    return (L.PadGroups(Models(page), Rows(page)))
   end
 
   local function Groups(dir)
@@ -98,7 +100,7 @@ function UI.AttachPad(window, pages, tabs)
     end
     local row = RowOf(pad.focus, page)
     local from = row and (page.offset + row.slot) or ((page.offset or 0) + 1)
-    local offset, t = L.PadGroup(Models(page), page.offset or 0, ROWS, from, dir)
+    local offset, t = L.PadGroup(Models(page), page.offset or 0, Rows(page), from, dir)
     -- (nothing that way: false, the focus stays where it is)
     if not offset then return false end
     page.offset = offset
@@ -126,7 +128,7 @@ function UI.AttachPad(window, pages, tabs)
     if c and c:IsShown() then return c end
     local page = UI.Current()
     if not page then return nil end
-    -- Sell at the house, the mailbox or a merchant: its first press (A, A, A)
+    -- Today's Next, Sell at the house, the mailbox or a merchant: its first press (A, A, A)
     local bar = rawget(page, "bar")
     local press = bar and bar.first
     if press and press:IsShown() and press:IsEnabled() then return press end
@@ -137,7 +139,7 @@ function UI.AttachPad(window, pages, tabs)
     local page, key = UI.Current()
     local word = "Groups"
     if page and not Buttons(page, key) then
-      local _, w = L.PadGroups(Models(page), ROWS)
+      local _, w = L.PadGroups(Models(page), Rows(page))
       word = w
     end
     return { PAD3 = "Done", PADTRIGGERS = word }

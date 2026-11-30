@@ -63,12 +63,14 @@ TenMinuteGoblinDB = {
                                     -- mail also counts house purchases the moment they are bought
         bags = { [itemID] = count }, bank = { [itemID] = count }, mail = { [itemID] = count },
         auctions = { [itemID] = { n = count, price = unit buyout } },
+        bwAuctions = { same },       -- his auctions at the Blackwater house (0.15.0; both count as held)
         greens = { ["gr:ID:suffix"] = count },   -- bag greens by Auctionator key
         updated = { bags = t, bank = t, mail = t, auctions = t },
       },
       posts = {                     -- every auction posted, 90 days
         { id = auctionID, item, key ("gr:ID:suffix" for a green, from the post hook's link), link,
           qty, stack, unit, bid, buyout, dur = hours (2/8/24),
+          house = "blackwater" | nil (his faction's), cutPct = the cut the sale's invoice paid, in percent (0.15.0),
           dep = deposit (exact from CalculateItemDeposit / CalculateCommodityDeposit at post time,
                 or from the seller invoice when sold), est = true while estimated,
           t = posted (approx = true when back-dated from an auction first seen on the owned list),
@@ -91,6 +93,16 @@ TenMinuteGoblinDB = {
   },
   visited = { [npcID] = t },        -- Visit list ticked (counts for a day)
 
+  houses = {                        -- 0.15.0: live readings per auction house
+    faction = { items = { [itemID] = { low = others' lowest unit (nil: sold out), q = others' units, at } },
+                where = { map, x, y (0..100), zone, t } },   -- where he last opened it (Next pins it)
+    blackwater = { same },          -- the neutral Blackwater house (15% cut), kept apart: never a faction "now"
+    cuts = { [percent] = sales },   -- the cut each seller invoice paid (5 at his house, 15 at Blackwater)
+    last = { kind = "faction" | "blackwater", why, at, npc, npcName, npcFaction, zone, subzone, map,
+             probe = { [C_AuctionHouse getter] = answer }, cut, api },   -- what the last AH open told
+    mailWhere = { map, x, y },      -- the mailbox he last used
+  },                                -- readings older than 14 days go
+
   sales = { [itemID] = { c = chat lines, m = mails, last = t, price = last amount, name } },
   salesByName = { [name] = itemID },
 
@@ -105,6 +117,7 @@ TenMinuteGoblinDB = {
       -- (quantity; the last quoted total as paid), AUCTION_HOUSE_PURCHASE_COMPLETED (the bid
       -- placed), or the buyer invoice by mail (exact cost and units),
       from = buy callId, sold = t, soldQty,
+      sellAt, sellBy, flip = true (a flip bought: its plan, kept at done; 0.15.0),
       basis = copper (a craft call: the mats' cost of what he made, when known) },
   -- a craft call is done when he makes the item (0.13.0): the profession cast of its recipe
   -- (by recipe id, else the recipe's name), or the product arriving in the bags within 30 s of a
@@ -117,6 +130,9 @@ TenMinuteGoblinDB = {
     chars = { [charKey] = {         -- per character; the page sums them for "All"
       days = { [dayNumber] = { ["in:ah"] = c, ["out:repair"] = c, ... } },   -- 90 days
       weeks = { [weekNumber] = { same keys } },                             -- older
+      hours = { [hourNumber] = gold },  -- the hour's last purse reading, 48 h (Money's Today line), 0.15.0
+      eod = { [dayNumber] = gold },     -- the day's last purse reading, 400 days; a day without one is the
+                                        -- next day's less that day's net (Money's gold line)
     } },
     flips = { [itemID] = { bought, sold, buys, sales } },
     ledgerFix = dayNumber,          -- 0.7.0 first ran: mail gold before this day may hold sales twice (Money shows "?")
@@ -188,8 +204,12 @@ TenMinuteGoblinData = {
     sell = {...}, hold = {...}, buy = {...}, vendor = {...}, craft = {...}, farm = {...},
     learn = {...},                                         -- optional; learn calls may also ride in craft
     notes = { "short line", ... },                         -- at most 3 shown
-    quiet = { [kind] = { w, issued, done } },              -- call kinds he ignores (buy, hold, vendor, visit, craft);
+    quiet = { [kind] = { w, issued, done } },              -- call kinds he ignores (vendor, visit, craft, niche; never
+                                                           -- buy or hold: flips are proven on paper instead);
                                                            -- their rows carry quiet = true
+    shadow = { n, wins, gold, best = { name, gold },       -- skipped flips followed on paper (7 days): Today's line
+               calls = { [callId] = gold | { gold, state } } },  -- "Skipped 5 flips · 3 would win · +2g 10s"; `calls`
+                                                           -- (optional, read when sent) puts "would +40s" on the day list
     plans = { [1] = plan, [2] = plan, [3] = plan },        -- one plan per mode (the slider changes it live)
     plan = { order = { callId, ... }, mins, gain, gph },  -- the Goblin plan, used in mode 3 when plans[3] is absent
     -- The brief shows the plan's own mins / gain / gph; once calls are done, their mins and
@@ -222,11 +242,17 @@ A row of an advice list (a call):
 `{ call = id, act, id = itemID, recipe, name, qty, price, until, tier = 1|2|3, mins, gain,
 why, note, who = charKey, where = "AH" | vendor and zone, hold = "sell later", from = buy callId,
 quiet = true, spend = copper }`.
-`quiet`: a kind he ignores. Today hides open quiet rows: they fold into one "N more" line (a quiet buy
-is on Buy's line and page only); quiet calls never take one of the mode's slots. The Buy page lists
+`quiet`: a kind he ignores. Today hides open quiet rows: they fold into one "N more" line;
+quiet calls never take one of the mode's slots. The Buy page lists
 quiet buy calls like any other. `spend` (buy calls): the most the Buy press may spend on the call;
 without it one buy spends at most a quarter of his gold.
-`act`: buy, post, hold, craft, visit, farm, vendor, learn ("Get"), mail ("Send"). Missing
+`act`: buy, post, hold, craft, visit, farm, vendor, learn ("Get"), mail ("Send").
+A flip is a buy call with `sellAt` / `sellBy` (and `hold = "sell later"`): one line, "Buy 10 Iron Bar ≤ 9s
+→ sell ~14s by Fri · +40s". Once bought, `calls[id]` keeps `sellAt`, `sellBy`, `flip = true`, and Today
+shows "Iron Bar ×10 · Holding · sell Fri" until its sell call (`from`) arrives. A hold call reads
+"Hold Mithril Bar · sell ~14s by Thu" and needs no press. Each call row acts (0.15.0): a buy row is the
+Buy press (check, then buy), a post row posts that item at the house, a craft row tracks its batch's mats
+in Mastercraft, a vendor row sells at the merchant. Missing
 A buy call asks for qty minus what he can reach (bags, bank, mail of every character; not the
 house); at the house the live tiers of the open buy calls (SendSearchQuery per item, at most 20,
 throttle-aware) price and cap it ("Have 8", "12 listed under the max" in the tooltip). A merchant
@@ -288,8 +314,24 @@ vendor) and the product at min(live now, `level`/`anchor`) × 0.95, and shows "L
 ## Public API (global `TenMinuteGoblin`)
 
 - `VendorMark(npcID)` → nil or `{ gain, items, why }` (npcID number or string).
+- Pages: today, sell, buy, craft, favor, money; the old keys still open theirs (deals and vendor: buy,
+  ledger: craft, crates and writs: favor).
 - `OnMarksChanged(fn)`: fn() when prices, merchants or the mode change.
-- `Mode()` → 1 | 2 | 3. `ModeStep(±1)`. `Open(page)`, `Toggle(page)`: today, sell, buy, craft, money (deals and vendor open buy, ledger opens craft).
+- `Mode()` → 1 | 2 | 3. `ModeStep(±1)`. `Open(page)`, `Toggle(page)`: a page above; nil at the house, mailbox or a merchant opens Today (its Next).
 - `Tracker()`: redraw the on-screen call tracker. `ShowAgain(callId)`: a passed or delayed call back.
 - Key bindings (Bindings.xml, category AddOns): Goblin window, Mode up, Mode down, Call tracker.
   Bind them to the pad's bumpers for the mode.
+
+## The Blackwater house (0.15.0)
+
+At AUCTION_HOUSE_SHOW the addon decides which house he stands at (`L.HouseKind`, `/goblin house` prints it):
+a C_AuctionHouse getter on the cut, a faction or "neutral" (every such getter's answer is stored in
+`houses.last.probe`; none known on Forever yet), the auctioneer's `UnitFactionGroup("npc")` (Horde / Alliance:
+his faction's house; "Neutral": Blackwater), the zone (Booty Bay, Gadgetzan, Everlook). Without a signal it is
+his faction's house. At Blackwater the live tiers price only that house's own presses (Sell posts at its 15% cut,
+Buy buys there); they never become an item's "now", never stamp Auctionator's minimums live and never price a
+craft. Every reading goes to `houses[kind].items`. The item tooltip shows "Blackwater 1g 20s · 1g 2s after 15% ·
+3h" while a reading is under 7 days old. Buy's "Other house" rows: buy here, sell at the other house, only when
+both readings are under 24 h, the sale (the other house's lowest, at least 3 units listed) after its cut and the
+24 h deposit (twice his faction's at Blackwater: not measured yet) beats the buy by 15%, the lot is a quarter of
+what the other house lists (at most 20) and gains at least `minLot` (50s).

@@ -1,5 +1,5 @@
 -- The window: one Legacy frame, side tabs (Today, Sell, Buy, Craft,
--- Money, Crates, Writs), one row widget for every list, fixed pages (no scrolling, so the
+-- Favor, Money), one row widget for every list, fixed pages (no scrolling, so the
 -- gamepad's smart navigation walks the rows), and the login briefing.
 local G = TenMinuteGoblin
 local L, P, M, S = G.Logic, G.Prices, G.MoneyLog, G.Skin
@@ -10,14 +10,15 @@ local W, H = 700, 470          -- a page's area
 local HEADER = 34
 local ROW_H, ROWS = 38, 9
 local ICONS = "Interface\\Icons\\"
+-- panel: row heights at the top kept for the page's own panel (Today's Next
+-- press, Money's chart); the list takes the rows under it
 local PAGES = {
-  { key = "today", name = "Today", icon = ICONS .. "INV_Misc_Coin_01" },
+  { key = "today", name = "Today", icon = ICONS .. "INV_Misc_Coin_01", panel = 1 },
   { key = "sell", name = "Sell", icon = ICONS .. "INV_Misc_Bag_08" },
   { key = "buy", name = "Buy", icon = ICONS .. "INV_Misc_Bag_10_Blue" },
   { key = "craft", name = "Craft", icon = ICONS .. "Trade_BlackSmithing" },
-  { key = "money", name = "Money", icon = ICONS .. "INV_Misc_Coin_02" },
-  { key = "crates", name = "Crates", icon = ICONS .. "INV_Crate_01" },
-  { key = "writs", name = "Writs", icon = ICONS .. "INV_Misc_Note_01" },
+  { key = "favor", name = "Favor", icon = ICONS .. "INV_Crate_01" },
+  { key = "money", name = "Money", icon = ICONS .. "INV_Misc_Coin_02", panel = 4 },
 }
 
 local window, content, tabs, pages, current
@@ -55,11 +56,11 @@ local function SmallButton(row, kind, tip)
   return b
 end
 
-local function NewRow(parent, index)
+local function NewRow(parent, index, skip)
   local row = CreateFrame("Button", nil, parent, "BackdropTemplate")
   row.slot = index
   row:SetSize(W - 20, ROW_H - 2)
-  row:SetPoint("TOPLEFT", 10, -(HEADER + 6 + (index - 1) * ROW_H))
+  row:SetPoint("TOPLEFT", 10, -(HEADER + 6 + (index - 1 + (skip or 0)) * ROW_H))
   local fill = S.Surface(row, "BACKGROUND", -2, 0.9)
   fill:SetAllPoints()
   fill:SetAlpha(0.55)
@@ -230,12 +231,15 @@ local function NewPage(def)
   page:Hide()
   page.def = def
   page.offset = 0
+  local panel = def.panel or 0
+  page.panel = panel
+  local top = HEADER + 6 + panel * ROW_H
   -- the wheel scrolls the list; the slider is a thin suite-coloured track
   page:EnableMouseWheel(true)
   page:SetScript("OnMouseWheel", function(self, delta) UI.Scroll(self, delta > 0 and -3 or 3) end)
   page.track = page:CreateTexture(nil, "ARTWORK")
-  page.track:SetSize(3, ROWS * ROW_H - 4)
-  page.track:SetPoint("TOPRIGHT", -3, -(HEADER + 8))
+  page.track:SetSize(3, (ROWS - panel) * ROW_H - 4)
+  page.track:SetPoint("TOPRIGHT", -3, -(top + 2))
   page.track:SetColorTexture(0.68, 0.5, 0.26, 0.2)
   page.thumb = CreateFrame("Button", nil, page)
   page.thumb:SetSize(7, 40)
@@ -254,7 +258,7 @@ local function NewPage(def)
     if not (top and height and height > 0) then return end
     local frac = math.max(0, math.min(1, (top - y / scale) / height))
     local total = page.view and #(page.view.rows or {}) or 0
-    local newOffset = math.floor(frac * math.max(0, total - ROWS) + 0.5)
+    local newOffset = math.floor(frac * math.max(0, total - #page.rows) + 0.5)
     if newOffset ~= page.offset then page.offset = newOffset; UI.Draw(page) end
   end)
   page.showAllButton = S.NewButton(page, "Show all", nil, nil, 120, function()
@@ -273,8 +277,8 @@ local function NewPage(def)
   page.right:SetJustifyH("RIGHT")
   page.right:SetWordWrap(false)
   page.rows = {}
-  for i = 1, ROWS do page.rows[i] = NewRow(page, i) end
-  page.empty = S.Note(page, 20, -(HEADER + 30), W - 40, 2, 14, S.GREY)
+  for i = 1, ROWS - panel do page.rows[i] = NewRow(page, i, panel) end
+  page.empty = S.Note(page, 20, -(top + 24), W - 40, 2, 14, S.GREY)
   page.empty:SetJustifyH("CENTER")
   page.action = S.NewButton(page, "Scan", nil, nil, 120, nil, 13, 30)
   page.action:SetPoint("TOP", page.empty, "BOTTOM", 0, -10)
@@ -294,7 +298,7 @@ end
 -- Scroll the list by n rows; the position survives refreshes.
 function UI.Scroll(page, n)
   local total = page.view and #(page.view.rows or {}) or 0
-  local maxOffset = math.max(0, total - ROWS)
+  local maxOffset = math.max(0, total - #page.rows)
   local offset = math.max(0, math.min(maxOffset, (page.offset or 0) + n))
   if offset ~= page.offset then
     page.offset = offset
@@ -344,7 +348,8 @@ function UI.Draw(page, animate)
   page.status:SetPoint("BOTTOMLEFT", #page.stack > 0 and 110 or 14, 12)
   local all = view.rows or {}
   local total = #all
-  local maxOffset = math.max(0, total - ROWS)
+  local shown = #page.rows
+  local maxOffset = math.max(0, total - shown)
   page.offset = math.max(0, math.min(page.offset or 0, maxOffset))
   for i, row in ipairs(page.rows) do row:Set(all[page.offset + i]) end
   local none = total == 0
@@ -358,12 +363,12 @@ function UI.Draw(page, animate)
     page.action:Hide()
   end
   page.back:SetShown(#page.stack > 0)
-  local scrolls = total > ROWS
+  local scrolls = total > shown
   page.track:SetShown(scrolls)
   page.thumb:SetShown(scrolls)
   if scrolls then
     local trackH = page.track:GetHeight()
-    local thumbH = math.max(24, trackH * ROWS / total)
+    local thumbH = math.max(24, trackH * shown / total)
     page.thumb:SetHeight(thumbH)
     page.thumb:ClearAllPoints()
     page.thumb:SetPoint("TOP", page.track, "TOP", 0, -((trackH - thumbH) * (page.offset / maxOffset)))
@@ -400,10 +405,43 @@ local function SellsWord(level)
   return word, WORD_COLORS[word]
 end
 
+-- What a call row's press does (0.15.0: the row acts, no detour): a post
+-- posts that item at the house, a craft sends its batch's mats to
+-- Mastercraft, a vendor call sells at the merchant, a hold needs no press;
+-- the rest search the house or pin the seller. A buy row is Buy's
+-- press-twice (UI.BuyRow).
+local function CallAction(call)
+  local act = call.act or L.ADVICE_ACTS[call.key] or "buy"
+  if act == "hold" then return nil end
+  if act == "post" and call.id then
+    return function()
+      if G.AHOpen() then
+        G.Sell.PostPress(call.id)
+        G.Sell.Refresh()
+        UI.Refresh()
+      elseif G.DoCall(call) == "ah" then
+        G.Print("Open the auction house")
+      end
+    end
+  end
+  if act == "craft" and type(call.craft) == "table" then
+    return function()
+      local r = call.craft
+      local n = (tonumber(call.qty) or 0) > 0 and call.qty or (r.signal == "Make" and r.crafts) or 1
+      if not G.TrackCraft(r.recipe, n, r.picks) then G.DoCall(call) end
+    end
+  end
+  if act == "vendor" and G.Sell.MerchantOpen() then
+    return function() G.Sell.VendorPress(); G.Sell.Refresh(); UI.Refresh() end
+  end
+  return function() if G.DoCall(call) == "ah" then G.Print("Open the auction house") end end
+end
+
 -- A call: "Buy 20 · Market thin" with the price in its own column and
 -- Done / Later / Pass.
 -- One sentence per call, one small grey line (where, else why), one gain.
--- Exact prices and the forecast's odds live in the tooltip.
+-- Exact prices and the forecast's odds live in the tooltip. A flip's gain is
+-- in its sentence ("Buy 10 Iron Bar ≤ 9s → sell ~14s by Fri · +40s").
 local function CallModel(call)
   local itemName = call.id and G.ItemName(call.id) or nil
   local item = call.id and P.DataItem(call.id)
@@ -444,14 +482,15 @@ local function CallModel(call)
     if call.analyserPrice then table.insert(tipParts, "Analyser " .. L.Money(call.analyserPrice)) end
   end
   local sellable = call.id and (call.act == "post" or call.act == "vendor" or call.act == "hold")
+  local flip = L.IsFlip(call)
   return {
     icon = (call.key == "farm" and (not call.id or call.id == 0) and L.FarmIcon(call)) or (call.id and call.id ~= 0 and ItemIcon(call.id)) or (call.key == "farm" and L.FarmIcon(call)) or (call.act == "visit" and ICONS .. "INV_Misc_Coin_17") or ICONS .. "INV_Misc_Note_01",
     name = name, sub = sub, risk = call.risk or (item and item.risk),
-    b = call.gain and L.RoundGain(call.gain) or nil, bLabel = call.key == "farm" and "Per hour" or (fc and call.act == "buy") and "If it rises" or "Gain", bColor = S.GREEN,
+    b = (call.gain and not flip) and L.RoundGain(call.gain) or nil, bLabel = call.key == "farm" and "Per hour" or "Gain", bColor = S.GREEN,
     call = call, done = call.done ~= nil, keepable = sellable and call.id or nil,
     word = call.done ~= nil and "Done" or nil, wordColor = S.DIM,
     waypoint = point, pinTitle = whereText,
-    onClick = function() if G.DoCall(call) == "ah" then G.Print("Open the auction house") end end,
+    onClick = CallAction(call),
     tip = #tipParts > 0 and table.concat(tipParts, "  \194\183  ") or nil,
   }
 end
@@ -619,41 +658,152 @@ local function DayCounts()
   return #parts > 0 and table.concat(parts, "  \194\183  ") or nil
 end
 
--- The call sheet, in the order he works: the plan line, the calls, then the
--- lists (Hold, Post, Vendor, Deals, Vendor flips, Craft, Visit), then the
--- notes and the day's log.
--- A held lot: "paid 95s → ~2g 25s · 3 days left", On track / Sell now / Late.
+-- A bought flip: "Iron Bar ×10 · Holding · sell Fri" until its sell call
+-- arrives; the live status word when it is due (Sell now, Late, Below floor).
 local function HoldingModel(h)
   local word, left, fc, live = h.id and G.HoldStatus(h.id)
-  local name = (h.id and G.ItemName(h.id) or h.call)
-  local sub = h.qty .. " held \194\183 paid " .. L.RoundMoney(h.paid)
-  if fc then
-    sub = sub .. " \226\134\146 ~" .. L.RoundMoney(fc.target * h.qty)
-    if left then sub = sub .. "  \194\183  " .. (left >= 0 and (left .. " days left") or "past due") end
-  end
+  local name = (h.id and G.ItemName(h.id) or h.call) .. ((h.qty or 1) > 1 and (" " .. TIMES .. h.qty) or "")
+  name = name .. "  \194\183  " .. L.HoldingText({ sellBy = h.sellBy or (fc and fc.by) })
+  local target = h.sellAt or (fc and fc.target)
+  local sub = "Paid " .. L.RoundMoney(h.paid)
+  if target then sub = sub .. " \226\134\146 ~" .. L.RoundMoney(target * (h.qty or 1)) end
+  if left then sub = sub .. "  \194\183  " .. (left >= 0 and (left .. " days left") or "past due") end
   local urgent = word == "Sell now" or word == "Late" or (word and word:find("floor", 1, true))
-  return { icon = ItemIcon(h.id), name = name, sub = sub, word = word or "Flip", wordColor = urgent and S.GREEN or { 0.6, 0.84, 1 },
+  return { icon = ItemIcon(h.id), name = name, sub = sub, word = urgent and word or nil, wordColor = S.GREEN,
     b = live and L.RoundMoney(live) or nil, bLabel = "Now", onClick = h.id and Open(G.ItemName(h.id)) or nil,
-    tip = "Paid " .. L.Money(h.paid) .. (fc and ("  \194\183  target " .. L.Money(fc.target)) or "") }
+    tip = "Paid " .. L.Money(h.paid) .. (target and ("  \194\183  target " .. L.Money(target)) or "") }
 end
 
--- Today, the home: Do now, Holding, Later, one money line. Bag items judged
--- live (post / vendor) sit under Do now as one "Bags" line.
+---------------------------------------------------------------------------
+-- Next: one press on top of Today that does the top call he can carry out
+-- where he stands (L.NextPick): the Sell queue's post, Buy's press-twice,
+-- Collect at the mailbox, Sell at a merchant; away, the nearest errand
+-- (its press pins it). The presses are Sell's and Buy's own, called from
+-- this button's OnClick (a hardware event), one action a press.
+---------------------------------------------------------------------------
+
+-- The errands worth a walk: the house (open posts and buys), the mailbox
+-- (sales heard), a seller to visit, a merchant (vendor stacks).
+local function Errands(plan, mine)
+  mine = mine or G.Calls()
+  local list = {}
+  local n = 0
+  for _, call in ipairs(mine) do
+    local act = call.act or L.ADVICE_ACTS[call.key]
+    if call.done == nil and not call.quiet and (act == "post" or act == "buy") then n = n + 1 end
+  end
+  if n > 0 then
+    local w = G.HouseWhere("faction")
+    table.insert(list, { kind = "ah", n = n, point = w, name = "Auction house" })
+  end
+  local heard = G.Sell.Heard()
+  if heard > 0 then table.insert(list, { kind = "mail", n = heard, point = G.db.houses.mailWhere, name = "Mailbox" }) end
+  for _, g in ipairs(L.VisitGroups(mine, G.db.merchants, G.me.zone, G.ZoneName)) do
+    if g.map and g.x and g.y then
+      table.insert(list, { kind = "visit", name = g.name, point = { map = g.map, x = g.x, y = g.y } })
+      break
+    end
+  end
+  local vendor = plan and #plan.vendor or 0
+  if vendor > 0 then table.insert(list, { kind = "vendor", n = vendor, name = "Vendor" }) end
+  return list
+end
+
+-- The pick for the button now: { kind, label, ready, ctx, errand }.
+-- (plan, mine: the Sell plan and his calls when the caller has them)
+function UI.NextPick(plan, mine)
+  local SL, B = G.Sell, G.Buy
+  local ah = G.AHOpen()
+  local ctx = { combat = InCombatLockdown and InCombatLockdown() and true or false, ah = ah,
+    mail = SL.MailOpen() and MailFrame ~= nil and MailFrame:IsShown(), merchant = SL.MerchantOpen() }
+  plan = plan or SL.Plan()
+  if ah then
+    local head = SL.Queue(plan)[1]
+    if head then
+      ctx.post = { id = head.id, name = head.name, qty = head.postQty, price = head.price, priced = G.FreshTier(head.id) ~= nil and not head.est }
+    end
+    local reposts = SL.Reposts(plan)
+    if reposts[1] then ctx.repost = { name = G.ItemName(reposts[1].item), qty = reposts[1].qty } end
+    local targets = B.Targets(false)
+    local armed = B.state.armed
+    local target = (armed and armed.target) or B.First(targets)
+    if target then
+      ctx.buy = { target = target, name = target.name, qty = target.qty, max = target.max }
+      if armed then ctx.buy.armed, ctx.buy.ready = B.Label(targets) end
+    end
+  end
+  if ctx.mail then
+    local label, ready = SL.MailLabel()
+    if label then ctx.collect = { label = label, ready = ready } end
+  end
+  if ctx.merchant then
+    local label = SL.VendorLabel(plan)
+    if label then ctx.vendor = { label = label } end
+  end
+  ctx.errands = Errands(plan, mine)
+  ctx.here = G.HerePoint()
+  local pick = L.NextPick(ctx)
+  pick.ctx = ctx
+  return pick
+end
+
+-- The press: the pick again (the state may have moved), then its one action.
+function UI.NextPress()
+  local pick = UI.NextPick()
+  if not pick.ready then return end
+  local SL, kind = G.Sell, pick.kind
+  if kind == "post" then SL.PostPress(pick.ctx.post and pick.ctx.post.id)
+  elseif kind == "buy" then G.Buy.Press(pick.ctx.buy and pick.ctx.buy.target)
+  elseif kind == "repost" then SL.RepostPress()
+  elseif kind == "collect" then SL.MailPress()
+  elseif kind == "vendor" then SL.VendorPress()
+  elseif kind == "go" and pick.errand and pick.errand.point then
+    G.Waypoint(pick.errand.point, pick.errand.name)
+  end
+  SL.Refresh()
+  UI.Refresh()
+end
+
+-- The button's words and state; the pad starts on it while it can act.
+local function NextBar(page, plan, mine)
+  local button = page.next
+  if not button then return end
+  local pick = UI.NextPick(plan, mine)
+  button.label:SetText(pick.label)
+  -- (a press waiting on the house, "Checking…", stays enabled and dimmed, so
+  -- the pad's focus never leaves it between two presses)
+  local idle = pick.kind == "none" or pick.kind == "combat" or (pick.kind == "go" and not pick.ready)
+  button:SetEnabled(not idle)
+  button:SetAlpha(pick.ready and 1 or 0.6)
+  page.bar = page.bar or {}
+  page.bar.first = (not idle) and button or nil
+  return pick
+end
+
+-- Today, the home, in the order he works: Next on top; Do now (posts, buys,
+-- crafts: each row acts), one Sell line and one Buy line for the rest of
+-- those pages; Flips (the calls as one line each, the bought ones held, the
+-- skipped ones' proof); Hold; Later; one money line.
 function UI.TodayView(page)
   local rows = {}
   local data = P.Data()
+  local advice = data and data.advice
   local mine, others = G.Calls()
   local groups = L.TodayGroups(mine)
   -- at the house: stock into gold first (posts), then buys, then the rest
   if G.AHOpen() then groups.now = L.AHOrder(groups.now) end
+  local shadowLine = L.ShadowLine(type(advice) == "table" and advice.shadow or nil)
   local notes = {}
-  for _, note in ipairs(L.Notes(data and data.advice)) do
-    if G.Mode() == 3 or not note:lower():match("g/h") then table.insert(notes, note) end
+  for _, note in ipairs(L.Notes(advice)) do
+    -- (the skipped-flips note is a row of its own under Flips)
+    if (G.Mode() == 3 or not note:lower():match("g/h")) and not (shadowLine and L.IsShadowNote(note)) then table.insert(notes, note) end
   end
   page.hidden = G.hiddenCrafts or 0
-  -- the bags live on Sell, the buys on Buy: one line here opens each
-  local sellN, sellGain = G.Sell.Summary()
-  local buyN, buyGain = G.Buy.Summary()
+  local plan = G.Sell.Plan()
+  NextBar(page, plan, mine)
+  -- the rest of Sell and Buy (the bag's posts, deals) as one line each; the calls are rows here
+  local sellN, sellGain = G.Sell.Summary(plan)
+  local buyN, buyGain = G.Buy.Summary(true)
   -- the kinds he ignores (quiet) fold into one "N more" line at the end
   local quiet
   groups.now, quiet = L.SplitQuiet(groups.now)
@@ -661,15 +811,29 @@ function UI.TodayView(page)
   groups.holding, quietHolding = L.SplitQuiet(groups.holding)
   groups.later, quietLater = L.SplitQuiet(groups.later)
   for _, list in ipairs({ quietHolding, quietLater }) do for _, call in ipairs(list) do table.insert(quiet, call) end end
-  local now = {}
+  local now, flips = {}, {}
   for _, call in ipairs(groups.now) do
-    if not ((call.act == "buy" or call.key == "buy") and call.done == nil) then table.insert(now, call) end
+    if L.IsFlip(call) then
+      -- a bought flip shows under Flips as held, not as a done call
+      if call.done == nil then table.insert(flips, call) end
+    else
+      table.insert(now, call)
+    end
+  end
+  local function CallRow(call)
+    local m = CallModel(call)
+    local act = call.act or L.ADVICE_ACTS[call.key]
+    if act == "buy" and call.done == nil then
+      local target = G.Buy.TargetFor(call)
+      if target then m = UI.BuyRow(m, target) end
+    end
+    return m
   end
   if #now > 0 or sellN > 0 or buyN > 0 then
     table.insert(rows, Section("Do now", #now + (sellN > 0 and 1 or 0) + (buyN > 0 and 1 or 0)))
     local doneRows = {}
     for _, call in ipairs(now) do
-      if call.done ~= nil then table.insert(doneRows, CallModel(call)) else table.insert(rows, CallModel(call)) end
+      if call.done ~= nil then table.insert(doneRows, CallModel(call)) else table.insert(rows, CallRow(call)) end
     end
     for _, m in ipairs(doneRows) do table.insert(rows, m) end
     if sellN > 0 then
@@ -679,13 +843,22 @@ function UI.TodayView(page)
       table.insert(rows, Section("Buy " .. buyN .. "  \194\183  " .. L.RoundGain(buyGain), nil, function() UI.Select("buy") end))
     end
   end
+  -- Flips: the calls, the ones bought and held, the skipped ones on paper
   local holding = L.Holding(G.db.calls)
-  if #groups.holding > 0 or #holding > 0 then
-    table.insert(rows, Section("Holding", #groups.holding + #holding))
-    for _, h in ipairs(holding) do
-      local m = HoldingModel(h)
-      if page.showAll or m.word ~= "Flip" then table.insert(rows, m) else page.hidden = (page.hidden or 0) + 1 end
+  if #flips > 0 or #holding > 0 or shadowLine then
+    table.insert(rows, Section("Flips", #flips > 0 and #flips or nil))
+    for _, call in ipairs(flips) do table.insert(rows, CallRow(call)) end
+    if #flips == 0 then table.insert(rows, { name = "None now", section = true }) end
+    for _, h in ipairs(holding) do table.insert(rows, HoldingModel(h)) end
+    if shadowLine then
+      local best = advice.shadow.best
+      table.insert(rows, { icon = ICONS .. "INV_Misc_PocketWatch_01", name = shadowLine,
+        sub = type(best) == "table" and best.name and ("Best " .. best.name .. " " .. L.RoundGain(tonumber(best.gold) or 0)) or nil,
+        onClick = function() UI.Show(page, UI.DayView(page), true) end, tip = "Followed on paper, 7 days" })
     end
+  end
+  if #groups.holding > 0 then
+    table.insert(rows, Section("Hold", #groups.holding))
     for _, call in ipairs(groups.holding) do table.insert(rows, CallModel(call)) end
   end
   if #groups.later > 0 then
@@ -711,7 +884,7 @@ function UI.TodayView(page)
       UI.Show(page, { title = "Other chars", rows = list }, true)
     end))
   end
-  -- quiet calls that are no buy (those are on Buy's line and page)
+  -- quiet calls that are no buy (those are on Buy's page)
   local folded = {}
   for _, call in ipairs(quiet) do
     if not (call.act == "buy" or call.key == "buy") then table.insert(folded, call) end
@@ -738,9 +911,7 @@ function UI.TodayView(page)
       UI.Show(page, { title = "Kept", rows = list, empty = "Nothing kept" }, true)
     end, "Never sold"))
   end
-  if page.showAll then
-    table.insert(rows, Section("Today's calls", nil, function() UI.Show(page, UI.DayView(page), true) end))
-  end
+  table.insert(rows, Section("Today's calls", nil, function() UI.Show(page, UI.DayView(page), true) end))
   local empty, action = ScanEmpty("Nothing to do")
   return { title = G.Brief() or "Today", rows = rows, empty = empty, action = action,
     note = #notes > 0 and table.concat(notes, "  \194\183  ") or nil }
@@ -906,10 +1077,19 @@ local function SeenModel(entry, state)
   local sub = L.CallText({ act = info.act, key = info.key, qty = info.qty, price = info.price })
   if o and o.paid then sub = sub .. "  \194\183  paid " .. L.Money(o.paid) end
   if o and (o.net or o.got) then sub = sub .. "  \194\183  got " .. L.Money(o.net or L.Net(o.got)) end
+  -- a buy he let go (passed, put off, expired) is skipped; the analyser's
+  -- paper trade says what it would have made, when it sends it per call
+  local word = L.GROUP_LABELS[state]
+  if info.act == "buy" and (state == "pass" or state == "expired" or state == "later") then
+    word = "Skipped"
+    local data = P.Data()
+    local proof = L.ShadowCall(data and type(data.advice) == "table" and data.advice.shadow or nil, entry.call)
+    if proof then sub = sub .. "  \194\183  " .. proof end
+  end
   local m = {
     icon = info.id and ItemIcon(info.id) or ICONS .. "INV_Misc_Note_01", name = name, sub = sub,
     b = info.gain and L.Gain(info.gain) or nil, bLabel = "Gain", bColor = S.GREEN,
-    word = L.GROUP_LABELS[state], wordColor = state == "done" and S.GREEN or state == "open" and S.YELLOW or S.DIM,
+    word = word, wordColor = state == "done" and S.GREEN or state == "open" and S.YELLOW or S.DIM,
   }
   if state == "pass" or state == "later" then
     m.again = function() G.ShowAgain(entry.call); UI.Refresh() end
@@ -977,6 +1157,20 @@ local function BuyModel(m, target)
   end
   return m
 end
+-- (Today's buy and flip rows press the same way)
+UI.BuyRow = BuyModel
+
+-- A flip between the houses: "Iron Bar ×5 · buy here → sell Blackwater".
+local function HouseModel(target)
+  local f = target.house.flip
+  return {
+    icon = ItemIcon(target.id), name = (target.name or "?") .. (f.qty > 1 and (" " .. TIMES .. f.qty) or "")
+      .. "  \194\183  buy here \226\134\146 sell " .. (target.there or "?"),
+    sub = "Here " .. L.RoundMoney(f.buy) .. "  \194\183  " .. (target.there or "?") .. " " .. L.RoundMoney(f.sellAt),
+    b = L.RoundGain(f.gain), bLabel = "Gain", bColor = S.GREEN,
+    tip = "Max " .. L.Money(f.max) .. "\nSells " .. L.Money(f.sellAt) .. ", " .. L.Money(f.net) .. " after cut and deposit",
+  }
+end
 
 local function FlipModel(flip)
   return {
@@ -1022,6 +1216,11 @@ function UI.BuyView(page)
         UI.Show(page, { title = "Below vendor", rows = list }, true)
       end))
     end
+  end
+  -- the other house (Blackwater or his faction's): buy here, sell there
+  if #(t.houses or {}) > 0 then
+    table.insert(rows, Section("Other house", #t.houses))
+    for i = 1, math.min(#t.houses, 6) do table.insert(rows, BuyModel(HouseModel(t.houses[i]), t.houses[i])) end
   end
   -- the analyser's vendor calls by seller, his own zone first
   local groups = G.VisitGroups()
@@ -1103,6 +1302,168 @@ end
 
 local PERIOD_INDEX = { today = 1, week = 2, month = 3, all = 4 }
 
+---------------------------------------------------------------------------
+-- Money's panel (0.15.0): gold over time (all characters or the one shown,
+-- over the period) as a line of plain textures, and where the money came
+-- from (AH, vendor, loot, quests, other) as bars. MoneyLog keeps the
+-- figures: hourly and end-of-day purse readings, else the days' nets.
+---------------------------------------------------------------------------
+local CHART_W, CHART_H = 400, 96
+local SOURCE_BAR = 104
+local MAX_POINTS = 60
+
+local function BuildMoneyPanel(page)
+  local panel = CreateFrame("Frame", nil, page)
+  panel:SetPoint("TOPLEFT", 10, -(HEADER + 6))
+  panel:SetSize(W - 20, page.panel * ROW_H - 6)
+  local fill = S.Surface(panel, "BACKGROUND", -2, 0.9)
+  fill:SetAllPoints()
+  fill:SetAlpha(0.45)
+  panel.title = S.Text(panel, "", 10, -6, CHART_W, 12, S.GOLD)
+  panel.title:SetWordWrap(false)
+  panel.box = CreateFrame("Frame", nil, panel)
+  panel.box:SetPoint("TOPLEFT", 10, -28)
+  panel.box:SetSize(CHART_W, CHART_H)
+  local base = panel.box:CreateTexture(nil, "BORDER")
+  base:SetPoint("BOTTOMLEFT"); base:SetPoint("BOTTOMRIGHT"); base:SetHeight(1)
+  base:SetColorTexture(0.68, 0.5, 0.26, 0.35)
+  panel.hi = S.Text(panel.box, "", nil, nil, 80, 9, S.DIM)
+  panel.hi:SetPoint("TOPRIGHT", panel.box, "TOPRIGHT", 0, 10)
+  panel.hi:SetJustifyH("RIGHT")
+  panel.lo = S.Text(panel.box, "", nil, nil, 80, 9, S.DIM)
+  panel.lo:SetPoint("BOTTOMRIGHT", panel.box, "BOTTOMRIGHT", 0, 2)
+  panel.lo:SetJustifyH("RIGHT")
+  panel.none = S.Text(panel.box, "Nothing yet", nil, nil, CHART_W, 11, S.DIM)
+  panel.none:SetPoint("CENTER")
+  panel.none:SetJustifyH("CENTER")
+  panel.segments, panel.dots = {}, {}
+  -- where it came from
+  local x = CHART_W + 30
+  panel.sourceTitle = S.Text(panel, "Where from", x, -6, 200, 12, S.GOLD)
+  panel.sources = {}
+  for i, def in ipairs(M.SOURCES) do
+    local y = -26 - (i - 1) * 21
+    local r = {}
+    r.label = S.Text(panel, def.label, x, y - 2, 56, 11, S.GREY)
+    r.bar = panel:CreateTexture(nil, "ARTWORK")
+    r.bar:SetPoint("TOPLEFT", x + 58, y - 1)
+    r.bar:SetHeight(12)
+    r.bar:SetColorTexture(0.94, 0.75, 0.38, 0.8)
+    r.amount = S.Text(panel, "", x + 58 + SOURCE_BAR + 6, y - 2, 74, 11, S.WHITE)
+    panel.sources[i] = r
+  end
+  page.moneyPanel = panel
+  return panel
+end
+
+-- The purse over the period: one line per character, summed for "All".
+local function GoldPoints(page)
+  local now = Now()
+  local today = M.Day(now)
+  local lines = {}
+  for _, c in ipairs(G.Chars()) do
+    if page.char == nil or c.key == page.char then
+      local store = G.MoneyStore(c.key)
+      local gold = c.mine and tonumber(G.Plain(GetMoney())) or tonumber(c.rec.gold)
+      if store and gold then
+        if page.period == "today" then
+          table.insert(lines, M.HourLine(store, gold, now))
+        else
+          table.insert(lines, M.GoldLine(store, gold, M.From(page.period, today), today))
+        end
+      end
+    end
+  end
+  local points = #lines == 1 and lines[1] or M.SumLines(lines)
+  -- a long line keeps one point in k (and its last)
+  if #points > MAX_POINTS then
+    local k, thin = math.ceil(#points / MAX_POINTS), {}
+    for i = 1, #points, k do thin[#thin + 1] = points[i] end
+    if thin[#thin] ~= points[#points] then thin[#thin + 1] = points[#points] end
+    points = thin
+  end
+  return points
+end
+
+local function Segment(panel, i)
+  local seg = panel.segments[i]
+  if seg == nil then
+    if panel.box.CreateLine then
+      seg = panel.box:CreateLine(nil, "ARTWORK")
+      seg:SetThickness(2)
+    else
+      seg = false
+    end
+    panel.segments[i] = seg
+  end
+  return seg or nil
+end
+
+local function Dot(panel, i)
+  local dot = panel.dots[i]
+  if not dot then
+    dot = panel.box:CreateTexture(nil, "OVERLAY")
+    dot:SetSize(3, 3)
+    panel.dots[i] = dot
+  end
+  return dot
+end
+
+function UI.MoneyPanel(page, sum)
+  local panel = page.moneyPanel or BuildMoneyPanel(page)
+  panel:SetShown(#page.stack == 0)
+  local points = GoldPoints(page)
+  local lo, hi = M.Range(points)
+  for _, seg in pairs(panel.segments) do if seg then seg:Hide() end end
+  for _, dot in ipairs(panel.dots) do dot:Hide() end
+  local first, last = points[1], points[#points]
+  if not (first and last and #points >= 2) then
+    panel.title:SetText(last and ("Gold " .. L.RoundMoney(last.gold)) or "Gold")
+    panel.none:Show(); panel.hi:SetText(""); panel.lo:SetText("")
+  else
+    panel.none:Hide()
+    local change = last.gold - first.gold
+    panel.title:SetText("Gold " .. L.RoundMoney(last.gold) .. "  \194\183  " .. L.RoundGain(change))
+    panel.hi:SetText(L.RoundMoney(hi)); panel.lo:SetText(L.RoundMoney(lo))
+    local span = math.max(1, hi - lo)
+    local r, g, b = 0.45, 0.9, 0.5
+    if change < 0 then r, g, b = 1, 0.45, 0.4 end
+    local function XY(i, p)
+      return (i - 1) * (CHART_W - 4) / (#points - 1) + 2, 2 + (p.gold - lo) * (CHART_H - 6) / span
+    end
+    for i = 1, #points do
+      local x, y = XY(i, points[i])
+      local dot = Dot(panel, i)
+      dot:ClearAllPoints()
+      dot:SetPoint("CENTER", panel.box, "BOTTOMLEFT", x, y)
+      dot:SetColorTexture(r, g, b, 0.9)
+      dot:Show()
+      if i > 1 then
+        local seg = Segment(panel, i - 1)
+        if seg then
+          local x0, y0 = XY(i - 1, points[i - 1])
+          seg:SetStartPoint("BOTTOMLEFT", panel.box, x0, y0)
+          seg:SetEndPoint("BOTTOMLEFT", panel.box, x, y)
+          seg:SetColorTexture(r, g, b, 0.85)
+          seg:Show()
+        end
+      end
+    end
+  end
+  -- where it came from, over the same period
+  local list, total = M.Sources(sum)
+  local peak = 0
+  for _, s in ipairs(list) do peak = math.max(peak, s.amount) end
+  for i, s in ipairs(list) do
+    local row = panel.sources[i]
+    row.bar:SetWidth(math.max(1, SOURCE_BAR * (peak > 0 and s.amount / peak or 0)))
+    row.bar:SetAlpha(s.amount > 0 and 1 or 0.25)
+    row.amount:SetText(s.amount > 0 and L.RoundMoney(s.amount) or "")
+  end
+  panel.sourceTitle:SetText(total > 0 and ("Where from  \194\183  " .. L.RoundMoney(total)) or "Where from")
+end
+
+
 function UI.MoneyView(page)
   page.period = page.period or "today"
   local today = M.Day(Now())
@@ -1149,6 +1510,7 @@ function UI.MoneyView(page)
       b = posts.rate and (math.floor(posts.rate * 100 + 0.5) .. "%") or "?", bLabel = "Sell rate" })
   end
   UI.MoneyBars(page, sum, today)
+  UI.MoneyPanel(page, sum)
   -- the title names whose money this is (with more than one character)
   local who = UI.CharFilter(page)
   local rate = G.SessionRate()
@@ -1263,7 +1625,7 @@ end
 -- Both lists rebuild from the prices on every refresh (a search's new price
 -- shows at once, the open crate included).
 function UI.CratesView(page)
-  page = page or pages.crates
+  page = page or pages.favor
   local rows = {}
   for _, row in ipairs(G.CrateRows()) do table.insert(rows, CrateModel(page, row)) end
   local empty, action = ScanEmpty("No crate prices")
@@ -1308,19 +1670,23 @@ local function WritModel(w)
   }
 end
 
-function UI.WritsView(page)
-  page = page or pages.writs
-  local rows = {}
+-- The receipt road (crates + Forged Delivery Receipt, Friendly): the row
+-- to beat, on top of Favor. Its press opens the crates.
+local function ReceiptModel(page)
   local per, crate, cheapest = G.ReceiptPer()
-  if per then
-    table.insert(rows, {
-      icon = ItemIcon(crate.id, ICONS .. "INV_Crate_01"), name = "Receipt: crates + 50 rep",
-      sub = "15 favor via " .. crate.name .. "  \194\183  crate " .. L.RoundMoney(cheapest) .. "  \194\183  Friendly",
-      word = "+50", wordColor = S.DIM, b = L.MoneyColor(per), bLabel = "Per rep",
-      onClick = function() UI.Select("crates") end,
-      tip = "Forged Delivery Receipt: 15 favor + an empty crate\n15 x " .. L.Money(crate.per) .. " + " .. L.Money(cheapest),
-    })
-  end
+  if not per then return nil end
+  return {
+    icon = ItemIcon(crate.id, ICONS .. "INV_Crate_01"), name = "Receipt: crates + 50 rep",
+    sub = "15 favor via " .. crate.name .. "  \194\183  crate " .. L.RoundMoney(cheapest) .. "  \194\183  Friendly",
+    word = "+50", wordColor = S.DIM, b = L.MoneyColor(per), bLabel = "Per rep",
+    onClick = function() UI.Show(page, UI.CratesView(page), true) end,
+    tip = "Forged Delivery Receipt: 15 favor + an empty crate\n15 x " .. L.Money(crate.per) .. " + " .. L.Money(cheapest),
+  }
+end
+
+function UI.WritsView(page)
+  page = page or pages.favor
+  local rows = {}
   -- the writs you can buy today; the rest (no writ or item on the house) in
   -- one line that opens them
   local off = {}
@@ -1337,7 +1703,38 @@ function UI.WritsView(page)
     rebuild = function() return UI.WritsView(page) end }
 end
 
-local VIEWS = { today = UI.TodayView, sell = UI.SellView, buy = UI.BuyView, craft = UI.CraftView, money = UI.MoneyView, crates = UI.CratesView, writs = UI.WritsView }
+-- Favor (0.15.0, the old Crates and Writs tabs): the receipt road on top,
+-- then the cheapest crates per Merchant's Favor and the cheapest writs per
+-- reputation, each section ending in a line that opens its whole list.
+local FAVOR_TOP = 5
+function UI.FavorView(page)
+  page = page or pages.favor
+  local rows = {}
+  local receipt = ReceiptModel(page)
+  if receipt then table.insert(rows, receipt) end
+  local crates = G.CrateRows()
+  if #crates > 0 then
+    table.insert(rows, Section("Crates", #crates))
+    for i = 1, math.min(#crates, FAVOR_TOP) do table.insert(rows, CrateModel(page, crates[i])) end
+    if #crates > FAVOR_TOP then
+      table.insert(rows, Section("All crates", #crates, function() UI.Show(page, UI.CratesView(page), true) end))
+    end
+  end
+  local writs, off = {}, 0
+  for _, w in ipairs(G.WritRows()) do
+    if w.per and not w.done then table.insert(writs, w) else off = off + 1 end
+  end
+  if #writs > 0 or off > 0 then
+    table.insert(rows, Section("Writs", #writs))
+    for i = 1, math.min(#writs, FAVOR_TOP) do table.insert(rows, WritModel(writs[i])) end
+    table.insert(rows, Section("All writs", #writs + off, function() UI.Show(page, UI.WritsView(page), true) end))
+  end
+  local empty, action = ScanEmpty("No favor prices")
+  return { title = "Favor", rows = rows, right = P.SourceText(), empty = empty, action = action,
+    rebuild = function() return UI.FavorView(page) end }
+end
+
+local VIEWS = { today = UI.TodayView, sell = UI.SellView, buy = UI.BuyView, craft = UI.CraftView, favor = UI.FavorView, money = UI.MoneyView }
 
 function UI.Refresh()
   if not (window and window:IsShown() and current) then return end
@@ -1351,8 +1748,8 @@ function UI.Refresh()
   UI.Show(page, VIEWS[current](page))
 end
 
--- (the old Deals and Vendor pages are sections of Buy now)
-local ALIASES = { deals = "buy", vendor = "buy", ledger = "craft" }
+-- (the old Deals and Vendor pages are sections of Buy now; Crates and Writs of Favor)
+local ALIASES = { deals = "buy", vendor = "buy", ledger = "craft", crates = "favor", writs = "favor" }
 
 function UI.Select(key)
   key = ALIASES[key] or key
@@ -1364,8 +1761,8 @@ function UI.Select(key)
   end
   local page = pages[key]
   page.stack = {}
-  -- at the house, Sell asks the live prices of its posts and his auctions
-  if key == "sell" and G.AHOpen() then G.FetchTiers() end
+  -- at the house, Sell (and Today's Next) asks the live prices of its posts and his auctions
+  if (key == "sell" or key == "today") and G.AHOpen() then G.FetchTiers() end
   if key == "buy" or key == "today" then
     G.Scan(function() if current == key then UI.Refresh() end end)
   end
@@ -1407,6 +1804,15 @@ local function Build()
     tabs[def.key] = tab
     previous = tab
   end
+  -- Today: the Next press on top (the click is the press: a hardware event,
+  -- one action each); the pad starts on it while it can act
+  pages.today.next = S.NewButton(pages.today, "Next", 10, -(HEADER + 6), W - 20, function() UI.NextPress() end, 14, ROW_H - 4)
+  pages.today.next.label:ClearAllPoints()
+  pages.today.next.label:SetPoint("LEFT", 14, 0)
+  pages.today.next.label:SetPoint("RIGHT", -14, 0)
+  pages.today.next.label:SetJustifyH("LEFT")
+  pages.today.next.label:SetWordWrap(false)
+  pages.today.bar = {}
   -- Today: the goblin mode; Money: periods
   pages.today.mode = ModeControl(pages.today)
   pages.today.extras = {}
@@ -1459,9 +1865,16 @@ local function Build()
   window:SetScript("OnShow", function()
     if PlaySound and SOUNDKIT then PlaySound(SOUNDKIT.IG_CHARACTER_INFO_OPEN) end
     pages.today.mode:Select(G.Mode())
+    -- he uses the window at the house: it opens with the house next time
+    if G.AHOpen() then G.db.settings.ahWindow = true end
   end)
   window:SetScript("OnHide", function()
     if PlaySound and SOUNDKIT then PlaySound(SOUNDKIT.IG_CHARACTER_INFO_CLOSE) end
+    -- shut while the house stays open: he does not want it there (closed
+    -- together with the house, by Escape, it still opens next time)
+    if G.AHOpen() then
+      C_Timer.After(0.3, function() if G.AHOpen() then G.db.settings.ahWindow = false end end)
+    end
   end)
   table.insert(UISpecialFrames, "TenMinuteGoblinFrame")
   S.RegisterWindow(window)
@@ -1759,13 +2172,41 @@ function UI.MinimapButton()
 end
 G.MinimapButton = UI.MinimapButton
 
+-- The page with something to do right now: at the house, the mailbox or a
+-- merchant, Today (its Next acts there); else the page he was on.
+function UI.PageNow()
+  if G.AHOpen() or G.Sell.MailOpen() or G.Sell.MerchantOpen() then
+    local pick = UI.NextPick()
+    if pick.ready and pick.kind ~= "go" then return "today" end
+  end
+  return current or "today"
+end
+
 function UI.Open(key)
   if not G.db then return end
   if not window then Build() end
   S.Fit(window, 0.95)
   if not window:IsShown() then window:Show() end
   window:Raise()
-  UI.Select(key or current or "today")
+  UI.Select(key or UI.PageNow())
+end
+
+-- The house opens: the window too when he used it there last time, on the
+-- page with something to do (Today, Next focused for the pad).
+do
+  local f = CreateFrame("Frame")
+  f:RegisterEvent("AUCTION_HOUSE_SHOW")
+  f:SetScript("OnEvent", function()
+    -- (after Core has read the house and asked for his auctions)
+    C_Timer.After(0.6, function()
+      if not (G.db and G.AHOpen()) or (InCombatLockdown and InCombatLockdown()) then return end
+      if UI.IsShown() then
+        UI.Select(UI.PageNow())
+      elseif G.db.settings.ahWindow then
+        UI.Open()
+      end
+    end)
+  end)
 end
 
 function UI.Toggle(key)
