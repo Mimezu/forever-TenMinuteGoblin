@@ -23,6 +23,9 @@ P.env = {
   sales = function() return nil end,        -- own sales: { [itemID] = { c, m, last, price } }
   sellPrice = function() return nil end,    -- vendor sell price of an item (GetItemInfo)
   vendorCost = function() return nil end,   -- a merchant's real unit price he saw (captures)
+  -- the live listings read at the house (any search: his, Auctionator's, ours):
+  -- tier(itemID) -> nil (no reading) or { low = lowest unit (nil when sold out), at = when }
+  tier = function() return nil end,
 }
 
 local function call(fn, ...)
@@ -333,6 +336,19 @@ function P.Now(key)
   local item, data = P.DataItem(P.KeyItem(key) or key)
   local dataNow = item and type(item.now) == "number" and item.now or nil
   local dataAt = dataNow and data and data.updated or nil
+  -- the live listings read at the house beat both when newer (a plain item
+  -- key only: a suffixed green is its own market); sold out is no price
+  local plain = P.Key(key)
+  local plainID = plain and plain:match("^%d+$") and tonumber(plain) or nil
+  if plainID then
+    local reading = call(P.env.tier, plainID)
+    local at = type(reading) == "table" and reading.at or nil
+    if type(at) == "number" and at >= (dataAt or 0) and at >= (P.LiveAt(plain) or 0) then
+      local low = reading.low
+      if type(low) == "number" and low > 0 then return low, "live", at end
+      return nil
+    end
+  end
   local db = P.DB()
   local entry = db and db[P.Key(key)]
   local liveNow, liveAt

@@ -101,7 +101,11 @@ TenMinuteGoblinDB = {
       -- a buy call completes from any purchase path: units in the bags, COMMODITY_PURCHASED
       -- (quantity; the last quoted total as paid), AUCTION_HOUSE_PURCHASE_COMPLETED (the bid
       -- placed), or the buyer invoice by mail (exact cost and units),
-      from = buy callId, sold = t, soldQty },
+      from = buy callId, sold = t, soldQty,
+      basis = copper (a craft call: the mats' cost of what he made, when known) },
+  -- a craft call is done when he makes the item (0.13.0): the profession cast of its recipe
+  -- (by recipe id, else the recipe's name), or the product arriving in the bags within 30 s of a
+  -- profession cast while the call is open (never at the house, mailbox or a merchant); qty adds up.
   },
   -- Pass hides that call id for good (the analyser reissues a new id after its
   -- cooldown). Later hides it for the session. "Show again" deletes the outcome.
@@ -152,7 +156,15 @@ TenMinuteGoblinData = {
                          name,                       -- shown before the client has the item cached
                          level | anchor,             -- the analyser's usual: replaces Auctionator's on Deals
                          speed = "dead" | ..., band = "crashing" | ..., poison = bool, tiny = bool,
-                         fc = { target, days, by = unix | "Fri", conf = 0..1 | percent, low, why } } },
+                         fc = { target, days, by = unix | "Fri", conf = 0..1 | percent, low, why },
+                         trust = "Sure" | "Likely" | "?", trustWhy = "Steady seller" | "Bait listing" | ...,
+                         sellMax = copper } },
+  -- trust: how far the item's numbers can be believed (the analyser: 100 minus penalties, Sure >= 75,
+  -- Likely >= 45). The Buy page shows the word on every row (the reason in the tooltip); a "?" item is
+  -- never a buy row, deal or vendor flip (only under Show all). A vendor flip without a word reads Sure.
+  -- sellMax: the most a sell or post may ask (a spike or a bait low posts at 1.3 x the level). No
+  -- price the addon asks goes above it: the Sell page's post price (L.PostPrice), a live repriced
+  -- post (L.Reprice), a live sell (L.LiveSell), and any open post call's price.
   -- fc: the forecast. Flip calls read "Buy 5 X under 19s · sell ~45s Fri" (tooltip: "+1g 30s if
   -- it rises · conf 70%"); hold calls "Hold X · ~14s Thu"; item tooltip "Forecast ~14s by Thu
   -- (70%)". A held lot shows On track / Sell now (live >= target) / Below floor · sell (live <
@@ -169,6 +181,8 @@ TenMinuteGoblinData = {
     sell = {...}, hold = {...}, buy = {...}, vendor = {...}, craft = {...}, farm = {...},
     learn = {...},                                         -- optional; learn calls may also ride in craft
     notes = { "short line", ... },                         -- at most 3 shown
+    quiet = { [kind] = { w, issued, done } },              -- call kinds he ignores (buy, hold, vendor, visit, craft);
+                                                           -- their rows carry quiet = true
     plans = { [1] = plan, [2] = plan, [3] = plan },        -- one plan per mode (the slider changes it live)
     plan = { order = { callId, ... }, mins, gain, gph },  -- the Goblin plan, used in mode 3 when plans[3] is absent
     -- The brief shows the plan's own mins / gain / gph; once calls are done, their mins and
@@ -194,7 +208,12 @@ TenMinuteGoblinData = {
 
 A row of an advice list (a call):
 `{ call = id, act, id = itemID, recipe, name, qty, price, until, tier = 1|2|3, mins, gain,
-why, note, who = charKey, where = "AH" | vendor and zone, hold = "sell later", from = buy callId }`.
+why, note, who = charKey, where = "AH" | vendor and zone, hold = "sell later", from = buy callId,
+quiet = true, spend = copper }`.
+`quiet`: a kind he ignores. Today hides open quiet rows: they fold into one "N more" line (a quiet buy
+is on Buy's line and page only); quiet calls never take one of the mode's slots. The Buy page lists
+quiet buy calls like any other. `spend` (buy calls): the most the Buy press may spend on the call;
+without it one buy spends at most a quarter of his gold.
 `act`: buy, post, hold, craft, visit, farm, vendor, learn ("Get"), mail ("Send"). Missing
 A buy call asks for qty minus what he can reach (bags, bank, mail of every character; not the
 house); at the house the live tiers of the open buy calls (SendSearchQuery per item, at most 20,
@@ -231,6 +250,22 @@ never tracker lines; an open hold sets the item's bag word to Hold, with the cal
 The brief uses a plan's `mins`/`gain` while every call of its `order` is open, else the sum of
 what is left of it.
 
+Live tiers: the results of every search at the house are read (COMMODITY_SEARCH_RESULTS_UPDATED /
+_ADDED, ITEM_SEARCH_RESULTS_UPDATED / _ADDED, HasFull*), whoever asked: the addon's own tier query,
+the player's search, Auctionator's. Plain items only (a suffixed green or a pet is its own market).
+A reading newer than the scan and the data addon is the item's "now" everywhere (Prices.lua `P.Now`);
+a full reading with nothing listed means sold out (no "now": a deal or buy call drops at once).
+
+The Buy press (0.13.0): press once, the row's item is checked against its live tier (asked only when
+older than 5 min); the button reads "Buy 12 · ≤9s · +1g 40s". Press again within 15 s: one protected
+call. Item auctions: one `PlaceBid` a press, the cheapest whole auction at or under the max, not his.
+Commodities: `StartCommoditiesPurchase` on that press, `ConfirmCommoditiesPurchase` on the next, only
+when the house's quote costs no more than the plan (every unit at or under the max). Max: a call's
+`price` (a live flip: up to sellAt x buyBelow), a deal's usual x (1 - discount) within the budget, a
+flip's vendor price - flipMinGain. Qty: the call's (what he still needs), a deal's lot, a flip: all
+under the max. Never more than a quarter of his gold, else `spend`. A receipt line checks the gold and
+the units (bags, else what the house reported for the mail) against the plan.
+
 Live data wins while the auction house is open; otherwise the fresher of Auctionator's
 scan and `updated` wins (the data addon only under 3 h old). "Now" is per item: any
 Auctionator DB update (a full scan or a single Shopping search) stamps the items whose
@@ -242,7 +277,7 @@ vendor) and the product at min(live now, `level`/`anchor`) × 0.95, and shows "L
 
 - `VendorMark(npcID)` → nil or `{ gain, items, why }` (npcID number or string).
 - `OnMarksChanged(fn)`: fn() when prices, merchants or the mode change.
-- `Mode()` → 1 | 2 | 3. `ModeStep(±1)`. `Open(page)`, `Toggle(page)`: today, sell, deals, vendor, ledger, money.
+- `Mode()` → 1 | 2 | 3. `ModeStep(±1)`. `Open(page)`, `Toggle(page)`: today, sell, buy, ledger, money (deals and vendor open buy).
 - `Tracker()`: redraw the on-screen call tracker. `ShowAgain(callId)`: a passed or delayed call back.
 - Key bindings (Bindings.xml, category AddOns): Goblin window, Mode up, Mode down, Call tracker.
   Bind them to the pad's bumpers for the mode.

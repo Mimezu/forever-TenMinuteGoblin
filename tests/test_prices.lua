@@ -192,4 +192,18 @@ TenMinuteGoblinData = nil
 P.Invalidate(); P.ResetLive()
 db["3860"].m = 1395
 
+-- The live listings read at the house (any search) beat Auctionator when newer
+local readings = {}
+P.env.tier = function(id) return readings[id] end
+eq(P.Now(3860), 1395, "no reading: Auctionator")
+readings[3860] = { low = 1200, at = now }
+local tn, ts, tat = P.Now(3860)
+eq(tn, 1200, "a reading's lowest"); eq(ts, "live", "is live"); eq(tat, now, "stamped")
+eq(P.Now("3860"), 1200, "by its key too")
+readings[3860] = { at = now }
+eq(P.Now(3860), nil, "sold out: no price now")
+readings[3860] = { low = 1200, at = now - 10 * 86400 }
+eq(P.Now(3860), 1395, "an older reading loses to the scan")
+P.env.tier = function() return nil end
+
 if fails == 0 then print("ok") else print(fails .. " failures"); os.exit(1) end

@@ -480,6 +480,9 @@ function L.LiveSell(itemID, item, live, qty, opts)
   local fc = L.Forecast(item)
   if not fc or type(live) ~= "number" or live < fc.target then return nil end
   opts = opts or {}
+  -- never above the most the analyser lets it ask
+  local sellMax = tonumber(item and item.sellMax)
+  if sellMax and sellMax > 0 and live > sellMax then live = sellMax end
   return {
     call = "live:sell:" .. tostring(itemID), key = "sell", act = "post", id = itemID, name = opts.name,
     price = live, qty = qty, gain = qty and (live * L.AH_CUT * qty) or nil, why = "Target hit",
@@ -501,8 +504,9 @@ function L.ItemVerdict(item)
 end
 
 -- The Deals page's list: the analyser's rules over the live dips.
--- opts = { budget (copper, nil = none), showUnproven, item = fn(id) -> data
--- item or nil, taken = { [id] = true } (items already on the sheet as calls) }.
+-- opts = { budget (copper, nil = none), showUnproven, showAll (lets a "?"
+-- trust item through), item = fn(id) -> data item or nil, taken = { [id] =
+-- true } (items already on the sheet as calls) }.
 -- Per unit over the budget: out. The analyser's verdict: out. Its level /
 -- anchor replaces the raw usual. Slow sellers only under Unproven or when
 -- cheap against the budget (a quarter). Returns kept (ranked), hidden count.
@@ -525,6 +529,8 @@ function L.DealFilter(deals, opts, rules)
     -- the analyser's no-buy list: never, whatever the live dip says
     local nobuy = opts.nobuy and opts.nobuy(deal.id) or nil
     if ok and nobuy then ok = false; deal.nobuy = nobuy end
+    -- the analyser's "?" trust: never a buy row (only under Show all)
+    if ok and not opts.showAll and not L.TrustOK(item) then ok = false end
     if ok and item then
       ok = L.ItemVerdict(item)
       -- Fast / Slow is the analyser's word, never a live proxy
@@ -807,7 +813,8 @@ function L.Tiers(results)
     if type(r.unit) == "number" and r.unit > 0 and (r.qty or 1) > 0 then
       local qty = r.qty or 1
       local own = math.max(0, math.min(qty, tonumber(r.own) or 0))
-      table.insert(tiers, { unit = r.unit, qty = qty, own = own > 0 and own or nil })
+      -- an item auction keeps its id and whole buyout (PlaceBid buys it whole)
+      table.insert(tiers, { unit = r.unit, qty = qty, own = own > 0 and own or nil, auction = r.auction, buyout = r.buyout })
     end
   end
   table.sort(tiers, function(a, b) return a.unit < b.unit end)
@@ -1057,6 +1064,7 @@ function L.Calls(advice, now, outcomes, sessionStart, mode, keep)
             who = row.who,
             where = row.where,
             hold = row.hold,
+            quiet = row.quiet == true or nil,
             tier = tier,
             items = type(row.items) == "table" and row.items or nil,
             minutes = tonumber(row.mins or row.minutes) or L.ACT_MINUTES[act] or 1,
@@ -1080,12 +1088,13 @@ function L.Calls(advice, now, outcomes, sessionStart, mode, keep)
     if a.key ~= b.key then return a.key < b.key end
     return a.order < b.order
   end)
-  -- The cap counts actionable calls; holds ride along (shown as one line).
+  -- The cap counts actionable calls; holds ride along (shown as one line), and
+  -- so do quiet calls (kinds he ignores: Today folds them into one line).
   local cap = mode ~= nil and L.MODE_CAP[L.Mode(mode)] or nil
   if cap then
     local kept, open = {}, 0
     for _, call in ipairs(calls) do
-      if call.done ~= nil or call.act == "hold" then
+      if call.done ~= nil or call.act == "hold" or call.quiet then
         table.insert(kept, call)
       elseif open < cap then
         open = open + 1
@@ -1331,6 +1340,9 @@ function L.Reprice(call, live, opts)
       -- the analyser asked more and the market still bears it: keep the higher
       if live.now > call.price then price = math.max(price, call.price) end
     end
+    -- never above the most the analyser lets it ask (a spike or a bait low)
+    local sellMax = tonumber(opts.sellMax)
+    if sellMax and sellMax > 0 and price > sellMax then price = sellMax end
     if price ~= call.price then
       call.analyserPrice = call.analyserPrice or call.price
       call.price = price
@@ -1442,6 +1454,16 @@ function L.TodayGroups(calls)
     end
   end
   return groups
+end
+
+-- Today hides the calls of kinds he ignores (advice.quiet; rows with quiet =
+-- true): the open ones fold into one "N more" line. Returns shown, quiet.
+function L.SplitQuiet(calls)
+  local shown, quiet = {}, {}
+  for _, call in ipairs(calls or {}) do
+    if call.quiet and call.done == nil then table.insert(quiet, call) else table.insert(shown, call) end
+  end
+  return shown, quiet
 end
 
 -- Several visit calls at one seller become one call with `items` (the
@@ -2232,7 +2254,8 @@ end
 -- the lowest, match his (never undercut himself). opts = { tiers (live, nil
 -- when not asked yet), ownUnit (his cheapest auction from the owned list),
 -- now (the last known minimum, for an estimate before the house answers),
--- usual, vendor (per unit), costFloor, cut }.
+-- usual, vendor (per unit), costFloor, cut, sellMax (the analyser's items[id].sellMax:
+-- never asked above it) }.
 -- Returns { word = "Post" | "Hold" | nil, price, floor, low (theirs),
 -- mine (his own price matched), est (no live tier yet), why }.
 function L.PostPrice(opts)
@@ -2254,6 +2277,8 @@ function L.PostPrice(opts)
     price, out.why = opts.now or opts.usual, "Last scan"
   end
   if type(price) ~= "number" or price <= 0 then out.why = "No price" return out end
+  local sellMax = tonumber(opts.sellMax)
+  if sellMax and sellMax > 0 and price > sellMax then price, out.capped = sellMax, true end
   out.price = math.floor(price)
   if floor and out.price < floor then
     out.word, out.why = "Hold", "Low today"
@@ -2404,6 +2429,231 @@ function L.MailSummary(mails)
     end
   end
   return n, money, items
+end
+
+---------------------------------------------------------------------------
+-- Buy: press once to check the live listings, again to buy (Buy.lua). These
+-- only decide: what a press may buy, the words, the receipt. Never above the
+-- max, never more than the qty, never more than a share of his gold.
+---------------------------------------------------------------------------
+L.BUY_WINDOW = 15      -- seconds a checked row stays ready for its second press
+L.BUY_SHARE = 0.25     -- one buy spends at most a quarter of his gold (unless the call says `spend`)
+
+-- The analyser's trust word for an item: "Sure" | "Likely" | "?" | nil, and
+-- its reason. A vendor flip without a word is Sure: the vendor's price is fixed.
+function L.TrustWord(item, vendor)
+  local word = type(item) == "table" and item.trust or nil
+  if word ~= "Sure" and word ~= "Likely" and word ~= "?" then word = nil end
+  local why = word and type(item.trustWhy) == "string" and item.trustWhy or nil
+  if not word and vendor then word = "Sure" end
+  return word, why
+end
+
+-- A "?" item is never a buy row (only under Show all).
+function L.TrustOK(item)
+  return not (type(item) == "table" and item.trust == "?")
+end
+
+-- What one buy may spend: a quarter of his gold, else the call's own `spend`
+-- (never more than he has).
+function L.BuyCap(gold, spend, share)
+  gold = tonumber(gold) or 0
+  if gold <= 0 then return 0 end
+  spend = tonumber(spend)
+  if spend and spend > 0 then return math.min(gold, math.floor(spend)) end
+  return math.floor(gold * (share or L.BUY_SHARE))
+end
+
+-- The most a deal row may pay a unit: what still counts as a deal (usual x
+-- (1 - discount)), and never over the budget.
+function L.DealMax(usual, rules, budget)
+  rules = rules or L.Rules
+  if type(usual) ~= "number" or usual <= 0 then return nil end
+  local max = math.floor(usual * (1 - (rules.discount or 0.35)))
+  if type(budget) == "number" and budget > 0 then max = math.min(max, budget) end
+  return max > 0 and max or nil
+end
+
+-- What a press buys from live tiers ({ unit, qty, own, auction, buyout },
+-- cheapest first; his own units are never his to buy). opts = { max (per
+-- unit, required), qty (nil = all under the max), cap (copper), value (what a
+-- unit sells for), vendor (value is the vendor's: no cut), cut, whole (item
+-- auctions: an auction is bought whole or not at all), skip = { [auctionID] = true } }.
+-- Returns { units, cost, top, avg, gain, lowest (others' cheapest at any
+-- price), why = nil | "gone" | "gold" | "qty", auctions = { tier, ... } }.
+function L.BuyPlan(tiers, opts)
+  opts = opts or {}
+  local max = tonumber(opts.max)
+  local want = opts.qty and math.max(0, math.floor(tonumber(opts.qty) or 0)) or math.huge
+  local cap = tonumber(opts.cap) or math.huge
+  local cut = opts.vendor and 1 or (opts.cut or L.AH_CUT)
+  local plan = { units = 0, cost = 0, auctions = {} }
+  local blocked = false
+  for _, t in ipairs(tiers or {}) do
+    local own = math.min(t.qty or 1, tonumber(t.own) or 0)
+    local free = (t.qty or 1) - own
+    local skipped = opts.skip and t.auction and opts.skip[t.auction]
+    if free > 0 and not skipped and type(t.unit) == "number" then
+      if plan.lowest == nil or t.unit < plan.lowest then plan.lowest = t.unit end
+      if max and t.unit <= max and plan.units < want then
+        if opts.whole then
+          -- an item auction: whole, never his own, never past the qty or the cap
+          local price = tonumber(t.buyout) or t.unit * (t.qty or 1)
+          if own == 0 and plan.units + t.qty <= want and plan.cost + price <= cap then
+            plan.units, plan.cost = plan.units + t.qty, plan.cost + price
+            plan.top = math.max(plan.top or 0, t.unit)
+            table.insert(plan.auctions, t)
+          else
+            blocked = true
+          end
+        else
+          local take = math.min(free, want - plan.units)
+          local afford = math.floor((cap - plan.cost) / t.unit)
+          if afford < take then take, blocked = math.max(0, afford), true end
+          if take > 0 then
+            plan.units, plan.cost = plan.units + take, plan.cost + take * t.unit
+            plan.top = math.max(plan.top or 0, t.unit)
+          end
+        end
+      end
+    end
+  end
+  if plan.units > 0 then
+    plan.avg = math.floor(plan.cost / plan.units)
+    local value = tonumber(opts.value)
+    if value and value > 0 then plan.gain = math.floor(value * cut * plan.units) - plan.cost end
+  elseif want == 0 then
+    plan.why = "qty"
+  elseif blocked then
+    plan.why = "gold"
+  else
+    plan.why = "gone"
+  end
+  return plan
+end
+
+-- The bar's words for a plan: "Buy 12 · ≤9s · +1g 40s", "Gone · now 12s",
+-- "Gone", "Gold cap", "Have all".
+function L.BuyLabel(plan)
+  local dot = "  \194\183  "
+  if type(plan) ~= "table" then return "Gone" end
+  if (plan.units or 0) > 0 then
+    return "Buy " .. plan.units .. dot .. "\226\137\164" .. L.RoundMoney(plan.top) .. (plan.gain and (dot .. L.RoundGain(plan.gain)) or "")
+  end
+  if plan.why == "gold" then return "Gold cap" end
+  if plan.why == "qty" then return "Have all" end
+  return plan.lowest and ("Gone" .. dot .. "now " .. L.RoundMoney(plan.lowest)) or "Gone"
+end
+
+-- The house's quote for a commodity purchase is good only when it costs no
+-- more than the plan (every unit of which sat at or under the max) and fits
+-- the cap.
+function L.BuyQuoteOK(plan, total, cap)
+  total = tonumber(total)
+  if not (type(plan) == "table" and (plan.units or 0) > 0 and total and total > 0) then return false end
+  if total > plan.cost then return false end
+  if cap and total > cap then return false end
+  return true
+end
+
+-- The receipt: what the gold and the bags (or the mail) say against what the
+-- press expected. expect = { units, cost }, got = { units, spent }. Returns
+-- text, ok ("Bought 12 · 1g 8s", "Bought 12 · 1g 12s · not 1g 8s", "Not bought").
+function L.BuyReceipt(expect, got)
+  local dot = "  \194\183  "
+  local units, spent = tonumber(got and got.units) or 0, tonumber(got and got.spent) or 0
+  if units <= 0 and spent <= 0 then return "Not bought", false end
+  local eu, ec = tonumber(expect and expect.units) or 0, tonumber(expect and expect.cost) or 0
+  local text = "Bought " .. units .. dot .. L.RoundMoney(spent)
+  local money = math.abs(spent - ec) <= math.max(1, math.floor(ec * 0.01))
+  local ok = money and units == eu
+  if not money then text = text .. dot .. "not " .. L.RoundMoney(ec) end
+  if money and units ~= eu then text = text .. dot .. eu .. " expected" end
+  return text, ok
+end
+
+-- What he just bought leaves the live tiers at once (the next search says the
+-- rest): `units` from the cheapest units not his, or the auctions bid on
+-- (`auctions` = { [auctionID] = true }). Changes tiers in place, keeps `cum`.
+function L.TierTake(tiers, units, auctions)
+  units = tonumber(units) or 0
+  for i = #(tiers or {}), 1, -1 do
+    local t = tiers[i]
+    if auctions and t.auction and auctions[t.auction] then table.remove(tiers, i) end
+  end
+  for _, t in ipairs(tiers or {}) do
+    if units <= 0 then break end
+    local free = (t.qty or 1) - math.min(t.qty or 1, tonumber(t.own) or 0)
+    local take = math.min(free, units)
+    t.qty, units = t.qty - take, units - take
+  end
+  local cum = 0
+  for i = #(tiers or {}), 1, -1 do
+    if (tiers[i].qty or 0) <= 0 then table.remove(tiers, i) end
+  end
+  for _, t in ipairs(tiers or {}) do cum = cum + t.qty; t.cum = cum end
+  return tiers
+end
+
+-- A deal against the live listings: the others' lowest now (nil and soldOut
+-- when nothing is listed). Returns the deal updated, or nil when it is no
+-- deal any more.
+function L.DealLive(deal, low, soldOut, rules)
+  rules = rules or L.Rules
+  if type(deal) ~= "table" then return nil end
+  if soldOut then return nil end
+  if type(low) ~= "number" or low <= 0 then return deal end
+  deal.now = low
+  local usual = deal.usual
+  if type(usual) ~= "number" or usual <= 0 then return deal end
+  if low > usual * (1 - rules.discount) then return nil end
+  deal.gain = usual * L.AH_CUT - low
+  deal.off = 1 - low / usual
+  deal.lot = deal.gain * (deal.units or 1)
+  if deal.gain < rules.minGain then return nil end
+  return deal
+end
+
+-- A vendor flip against the live listings: the same, under the vendor's price.
+function L.FlipLive(flip, low, soldOut, rules)
+  rules = rules or L.Rules
+  if type(flip) ~= "table" or soldOut then return nil end
+  if type(low) ~= "number" or low <= 0 then return flip end
+  local gain = (flip.vendor or 0) - low
+  if gain < rules.flipMinGain then return nil end
+  flip.now, flip.gain = low, gain
+  return flip
+end
+
+-- Crafts: the open craft call for a product (calls = G.Calls()), or nil.
+function L.CraftCall(calls, itemID)
+  for _, call in ipairs(calls or {}) do
+    if call.act == "craft" and call.done == nil and call.id == itemID then return call end
+  end
+  return nil
+end
+
+-- The recipe a cast made: the captured recipe books ({ [profession] = {
+-- [recipeKey] = { name, out, n } } }) by the spell's id, else its name.
+-- Returns the recipe or nil.
+function L.RecipeBySpell(books, spellID, spellName)
+  for _, book in pairs(books or {}) do
+    if type(book) == "table" then
+      local r = spellID and book[tostring(spellID)]
+      if type(r) == "table" and r.out then return r end
+    end
+  end
+  if type(spellName) ~= "string" or spellName == "" then return nil end
+  for _, book in pairs(books or {}) do
+    if type(book) == "table" then
+      local r = book["n:" .. spellName]
+      if type(r) == "table" and r.out then return r end
+      for _, rec in pairs(book) do
+        if type(rec) == "table" and rec.name == spellName and rec.out then return rec end
+      end
+    end
+  end
+  return nil
 end
 
 return L

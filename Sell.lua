@@ -115,8 +115,10 @@ local function PostRow(row, call)
   local id, key = row.id, row.key
   local sellPrice = G.SellPrice(id)
   local tier = G.FreshTier(id)
+  local item = P.DataItem(id)
   local price = L.PostPrice({ tiers = tier and tier.list or nil, ownUnit = OwnCheapest(id), now = (P.Now(key)),
-    usual = Usual(key), vendor = sellPrice, costFloor = CostFloor(id, call) })
+    usual = Usual(key), vendor = sellPrice, costFloor = CostFloor(id, call),
+    sellMax = item and tonumber(item.sellMax) or nil })
   local durIndex, hours = L.PostDuration(call and call.dur, row.sells, G.Durations())
   local qty = row.count or 1
   local r = { id = id, key = key, name = row.suffix and (row.name .. " " .. row.suffix) or row.name, icon = row.icon,

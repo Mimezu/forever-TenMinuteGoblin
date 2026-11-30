@@ -1,4 +1,4 @@
--- The window: one Legacy frame, side tabs (Today, Sell, Deals, Vendor, Ledger,
+-- The window: one Legacy frame, side tabs (Today, Sell, Buy, Ledger,
 -- Money, Crates, Writs), one row widget for every list, fixed pages (no scrolling, so the
 -- gamepad's smart navigation walks the rows), and the login briefing.
 local G = TenMinuteGoblin
@@ -13,8 +13,7 @@ local ICONS = "Interface\\Icons\\"
 local PAGES = {
   { key = "today", name = "Today", icon = ICONS .. "INV_Misc_Coin_01" },
   { key = "sell", name = "Sell", icon = ICONS .. "INV_Misc_Bag_08" },
-  { key = "deals", name = "Deals", icon = ICONS .. "INV_Misc_Bag_10_Blue" },
-  { key = "vendor", name = "Vendor", icon = ICONS .. "INV_Misc_Coin_17" },
+  { key = "buy", name = "Buy", icon = ICONS .. "INV_Misc_Bag_10_Blue" },
   { key = "ledger", name = "Ledger", icon = ICONS .. "Trade_BlackSmithing" },
   { key = "money", name = "Money", icon = ICONS .. "INV_Misc_Coin_02" },
   { key = "crates", name = "Crates", icon = ICONS .. "INV_Crate_01" },
@@ -386,7 +385,7 @@ end
 -- Row models (the one place lists become rows)
 ---------------------------------------------------------------------------
 
-local WORD_COLORS = { Post = S.GREEN, Repost = S.GREEN, Hold = { 0.94, 0.75, 0.38 }, Vendor = S.GREY, Make = S.GREEN, Wait = { 0.94, 0.75, 0.38 }, Skip = S.DIM, Fast = S.GREEN, Slow = { 0.94, 0.75, 0.38 }, ["?"] = S.DIM }
+local WORD_COLORS = { Sure = S.GREEN, Likely = { 0.94, 0.75, 0.38 }, Post = S.GREEN, Repost = S.GREEN, Hold = { 0.94, 0.75, 0.38 }, Vendor = S.GREY, Make = S.GREEN, Wait = { 0.94, 0.75, 0.38 }, Skip = S.DIM, Fast = S.GREEN, Slow = { 0.94, 0.75, 0.38 }, ["?"] = S.DIM }
 
 local function ItemIcon(itemID, fallback)
   return G.ItemIcon(itemID) or fallback or ICONS .. "INV_Misc_QuestionMark"
@@ -468,14 +467,6 @@ local function DealModel(deal)
     word = word, wordColor = color,
     a = L.MoneyColor(deal.now), aLabel = "Now", b = L.MoneyColor(deal.usual), bLabel = "Usual",
     onClick = Open(deal.name),
-  }
-end
-
-local function FlipModel(flip)
-  return {
-    icon = ItemIcon(flip.id), name = flip.name,
-    a = L.MoneyColor(flip.now), aLabel = "AH", b = L.MoneyColor(flip.vendor), bLabel = "Vendor",
-    word = L.Gain(flip.gain), wordColor = S.GREEN, onClick = Open(flip.name),
   }
 end
 
@@ -610,17 +601,32 @@ function UI.TodayView(page)
     if G.Mode() == 3 or not note:lower():match("g/h") then table.insert(notes, note) end
   end
   page.hidden = G.hiddenCrafts or 0
-  -- the bags live on Sell: one line here opens it
+  -- the bags live on Sell, the buys on Buy: one line here opens each
   local sellN, sellGain = G.Sell.Summary()
-  if #groups.now > 0 or sellN > 0 then
-    table.insert(rows, Section("Do now", #groups.now + (sellN > 0 and 1 or 0)))
+  local buyN, buyGain = G.Buy.Summary()
+  -- the kinds he ignores (quiet) fold into one "N more" line at the end
+  local quiet
+  groups.now, quiet = L.SplitQuiet(groups.now)
+  local quietHolding, quietLater
+  groups.holding, quietHolding = L.SplitQuiet(groups.holding)
+  groups.later, quietLater = L.SplitQuiet(groups.later)
+  for _, list in ipairs({ quietHolding, quietLater }) do for _, call in ipairs(list) do table.insert(quiet, call) end end
+  local now = {}
+  for _, call in ipairs(groups.now) do
+    if not ((call.act == "buy" or call.key == "buy") and call.done == nil) then table.insert(now, call) end
+  end
+  if #now > 0 or sellN > 0 or buyN > 0 then
+    table.insert(rows, Section("Do now", #now + (sellN > 0 and 1 or 0) + (buyN > 0 and 1 or 0)))
     local doneRows = {}
-    for _, call in ipairs(groups.now) do
+    for _, call in ipairs(now) do
       if call.done ~= nil then table.insert(doneRows, CallModel(call)) else table.insert(rows, CallModel(call)) end
     end
     for _, m in ipairs(doneRows) do table.insert(rows, m) end
     if sellN > 0 then
       table.insert(rows, Section("Sell " .. sellN .. "  \194\183  " .. L.RoundGain(sellGain), nil, function() UI.Select("sell") end))
+    end
+    if buyN > 0 then
+      table.insert(rows, Section("Buy " .. buyN .. "  \194\183  " .. L.RoundGain(buyGain), nil, function() UI.Select("buy") end))
     end
   end
   local holding = L.Holding(G.db.calls)
@@ -653,6 +659,18 @@ function UI.TodayView(page)
         table.insert(list, m)
       end
       UI.Show(page, { title = "Other chars", rows = list }, true)
+    end))
+  end
+  -- quiet calls that are no buy (those are on Buy's line and page)
+  local folded = {}
+  for _, call in ipairs(quiet) do
+    if not (call.act == "buy" or call.key == "buy") then table.insert(folded, call) end
+  end
+  if #folded > 0 then
+    table.insert(rows, Section(#folded .. " more", nil, function()
+      local list = {}
+      for _, call in ipairs(folded) do table.insert(list, CallModel(call)) end
+      UI.Show(page, { title = #folded .. " more", rows = list }, true)
     end))
   end
   -- one money line
@@ -876,48 +894,82 @@ function UI.DayView(page)
 end
 
 ---------------------------------------------------------------------------
--- Deals, Vendor, Ledger, Money
+-- Ledger, Money
 ---------------------------------------------------------------------------
 
--- The analyser's buy calls first, then the live dips that pass its rules.
-function UI.DealsView(page)
-  local results = G.scan.results
-  local rows = {}
-  local raw = P.env.data()
-  local budget = type(raw) == "table" and tonumber(raw.budget) or nil
-  local taken = {}
-  local mine = G.Calls()
-  for _, call in ipairs(mine) do
-    if call.key == "buy" and call.done == nil and call.id then
-      taken[call.id] = true
-      table.insert(rows, CallModel(call))
-    end
+---------------------------------------------------------------------------
+-- Buy: what is worth buying now, one press to check, one to buy (Buy.lua).
+-- The analyser's buy calls, the live deals, the auctions under the vendor's
+-- price, then the vendors worth a trip. Each row carries the analyser's trust
+-- word; a "?" item shows only under Show all.
+---------------------------------------------------------------------------
+
+local TRUST_TIP = { Sure = "Sure", Likely = "Likely", ["?"] = "Unsure" }
+
+-- A buy row: its model, the trust word, the press (check, then buy).
+local function BuyModel(m, target)
+  if target.trust then
+    m.word, m.wordColor = target.trust, WORD_COLORS[target.trust] or S.DIM
+    local line = TRUST_TIP[target.trust] .. (target.trustWhy and (" \194\183 " .. target.trustWhy) or "")
+    m.tip = m.tip and (line .. "\n" .. m.tip) or line
   end
-  local deals, hidden = L.DealFilter(results and results.deals or {}, {
-    budget = budget, showUnproven = page.showAll or G.db.settings.showUnproven, taken = taken,
-    item = function(id) return (P.DataItem(id)) end, nobuy = G.NoBuy,
-  }, G.Rules())
-  for _, deal in ipairs(deals) do table.insert(rows, DealModel(deal)) end
-  local right = P.SourceText()
-  if budget then right = "Budget " .. L.Money(budget) .. "  \194\183  " .. right end
-  page.hidden = hidden
-  local status = nil
-  local empty, action = ScanEmpty(G.scan.running and "Looking\226\128\166" or (hidden > 0 and "No safe buy" or "No deals today"))
-  return { title = "Deals", rows = rows, right = right, status = status, empty = empty, action = action }
+  if target.max and target.ah then
+    local maxLine = "Max " .. L.Money(target.max) .. (target.qty and (" \194\183 " .. target.qty) or "")
+    m.tip = m.tip and (m.tip .. "\n" .. maxLine) or maxLine
+  end
+  -- the row pressed once: the bar's words under its name
+  if G.Buy.ArmedKey() == target.key then
+    m.sub = "|cff33dd55" .. (G.Buy.Label()) .. "|r"
+  end
+  m.onClick = function()
+    G.Buy.Press(target)
+    UI.Refresh()
+  end
+  return m
 end
 
-function UI.VendorView(page)
+local function FlipModel(flip)
+  return {
+    icon = ItemIcon(flip.id), name = flip.name,
+    a = L.MoneyColor(flip.now), aLabel = "AH", b = L.MoneyColor(flip.vendor), bLabel = "Vendor",
+    sub = L.Gain(flip.gain) .. " each", onClick = Open(flip.name),
+  }
+end
+
+-- The bar under the rows: one button, its label moving on (Check, Buy, Pay, Gone).
+local function BuyBar(page, targets)
+  local bar = page.bar
+  local label, ready = G.Buy.Label(targets)
+  bar.buy.label:SetText(label)
+  bar.buy:SetEnabled(ready)
+  bar.buy:ClearAllPoints()
+  bar.buy:SetPoint("TOPLEFT", math.floor((W - bar.buy:GetWidth()) / 2), -(HEADER + 6 + ROWS * ROW_H + 4))
+  bar.buy:SetShown(G.AHOpen())
+  -- the pad starts on the press at the house (A, A buys the top row)
+  bar.first = (G.AHOpen() and ready) and bar.buy or nil
+end
+
+function UI.BuyView(page)
+  page = page or pages.buy
+  local t = G.Buy.Targets(page.showAll)
+  page.hidden = t.hidden
   local rows = {}
-  local results = G.scan.results
-  local flips = results and results.flips or {}
-  if #flips > 0 then
-    table.insert(rows, Section("Below vendor price", #flips))
-    for i = 1, math.min(#flips, 6) do table.insert(rows, FlipModel(flips[i])) end
-    if #flips > 6 then
-      table.insert(rows, Section("All", #flips, function()
+  if #t.calls > 0 then
+    table.insert(rows, Section("Calls", #t.calls))
+    for _, target in ipairs(t.calls) do table.insert(rows, BuyModel(CallModel(target.call), target)) end
+  end
+  if #t.deals > 0 then
+    table.insert(rows, Section("Deals", #t.deals))
+    for _, target in ipairs(t.deals) do table.insert(rows, BuyModel(DealModel(target.deal), target)) end
+  end
+  if #t.flips > 0 then
+    table.insert(rows, Section("Below vendor", #t.flips))
+    for i = 1, math.min(#t.flips, 6) do table.insert(rows, BuyModel(FlipModel(t.flips[i].flip), t.flips[i])) end
+    if #t.flips > 6 then
+      table.insert(rows, Section("All", #t.flips, function()
         local list = {}
-        for _, f in ipairs(flips) do table.insert(list, FlipModel(f)) end
-        UI.Show(page, { title = "Below vendor price", rows = list }, true)
+        for _, target in ipairs(t.flips) do table.insert(list, BuyModel(FlipModel(target.flip), target)) end
+        UI.Show(page, { title = "Below vendor", rows = list }, true)
       end))
     end
   end
@@ -944,8 +996,15 @@ function UI.VendorView(page)
     table.insert(rows, Section("Worth a trip", #visits))
     for _, v in ipairs(visits) do table.insert(rows, VisitModel(v)) end
   end
-  local empty, action = ScanEmpty("Nothing today")
-  return { title = "Vendor", rows = rows, right = P.SourceText(), empty = empty, action = action }
+  BuyBar(page, t)
+  local right = P.SourceText()
+  if t.budget then right = "Budget " .. L.Money(t.budget) .. "  \194\183  " .. right end
+  -- the last receipt (red when the gold or the units differ from the press's plan)
+  local receipt = G.Buy.state.receipt
+  local note = receipt and ((receipt.ok and "" or "|cffff7060") .. receipt.text .. (receipt.ok and "" or "|r")) or G.Buy.state.note
+  local empty, action = ScanEmpty(G.scan.running and "Looking\226\128\166" or (t.hidden > 0 and "No safe buy" or "Nothing to buy"))
+  return { title = "Buy", rows = rows, right = right, note = note, empty = empty, action = action,
+    rebuild = function() return UI.BuyView(page) end }
 end
 
 function UI.LedgerView(page)
@@ -1220,7 +1279,7 @@ function UI.WritsView(page)
     rebuild = function() return UI.WritsView(page) end }
 end
 
-local VIEWS = { today = UI.TodayView, sell = UI.SellView, deals = UI.DealsView, vendor = UI.VendorView, ledger = UI.LedgerView, money = UI.MoneyView, crates = UI.CratesView, writs = UI.WritsView }
+local VIEWS = { today = UI.TodayView, sell = UI.SellView, buy = UI.BuyView, ledger = UI.LedgerView, money = UI.MoneyView, crates = UI.CratesView, writs = UI.WritsView }
 
 function UI.Refresh()
   if not (window and window:IsShown() and current) then return end
@@ -1234,7 +1293,11 @@ function UI.Refresh()
   UI.Show(page, VIEWS[current](page))
 end
 
+-- (the old Deals and Vendor pages are sections of Buy now)
+local ALIASES = { deals = "buy", vendor = "buy" }
+
 function UI.Select(key)
+  key = ALIASES[key] or key
   if not pages[key] then key = "today" end
   current = key
   for k, page in pairs(pages) do
@@ -1245,7 +1308,7 @@ function UI.Select(key)
   page.stack = {}
   -- at the house, Sell asks the live prices of its posts and his auctions
   if key == "sell" and G.AHOpen() then G.FetchTiers() end
-  if key == "deals" or key == "vendor" or key == "today" then
+  if key == "buy" or key == "today" then
     G.Scan(function() if current == key then UI.Refresh() end end)
   end
   UI.Show(page, VIEWS[key](page), nil, true)
@@ -1297,13 +1360,20 @@ local function Build()
   pages.money.extras = {}
   for _, b in ipairs(pages.money.periods.buttons) do table.insert(pages.money.extras, b) end
   pages.money.back:Hide()
-  pages.deals.unproven = S.NewButton(pages.deals, "Unproven", 10, -(H - 32), 110, function()
+  pages.buy.unproven = S.NewButton(pages.buy, "Unproven", 10, -(H - 32), 110, function()
     G.db.settings.showUnproven = not G.db.settings.showUnproven
-    S.SetSelected(pages.deals.unproven, G.db.settings.showUnproven)
+    S.SetSelected(pages.buy.unproven, G.db.settings.showUnproven)
     UI.Refresh()
   end, 12, 26)
-  S.SetSelected(pages.deals.unproven, G.db.settings.showUnproven)
-  pages.deals.extras = { pages.deals.unproven }
+  S.SetSelected(pages.buy.unproven, G.db.settings.showUnproven)
+  pages.buy.extras = { pages.buy.unproven }
+  -- Buy: one press button, its label moving on; the press is the click's own
+  -- (a hardware event: the mouse or the pad's A), one protected call each
+  pages.buy.bar = { buy = S.NewButton(pages.buy, "Check", nil, nil, 320, function()
+    G.Buy.Press()
+    UI.Refresh()
+  end, 12, 30) }
+  pages.buy.bar.buy:Hide()
   -- Sell: the bar of presses (each one action, the button stays where it is)
   local sell = pages.sell
   local function Press(fn)
@@ -1342,7 +1412,7 @@ local function Build()
   if UI.AttachPad then UI.AttachPad(window, pages, tabs) end
   G.OnChange(function(what)
     if what.mode and pages.today.mode then pages.today.mode:Select(G.Mode()) end
-    if what.prices and window:IsShown() and (current == "deals" or current == "vendor" or current == "today") then
+    if what.prices and window:IsShown() and (current == "buy" or current == "today") then
       G.Scan(function() UI.Refresh() end)
     end
     UI.Refresh()
@@ -1641,6 +1711,7 @@ function UI.Open(key)
 end
 
 function UI.Toggle(key)
+  key = ALIASES[key] or key
   if window and window:IsShown() and (key == nil or key == current) then window:Hide() return end
   UI.Open(key)
 end

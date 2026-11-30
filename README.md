@@ -6,14 +6,17 @@ Gold for a player with little auction-house time. Claude makes the calls, you ca
 
 ## Pages
 
-- **Today**: the call sheet. "Buy 20 · ≤ 9s", "Post 12 · 14s", "Visit Kazan". Done, Later, Pass per row.
-  A post or hold shows only while you hold the item. One line "Sell 6 · +2g 10s" opens Sell.
+- **Today**: the call sheet. "Post 12 · 14s", "Visit Kazan". Done, Later, Pass per row.
+  A post or hold shows only while you hold the item. "Sell 6 · +2g 10s" opens Sell, "Buy 3 · +2g"
+  opens Buy; kinds you never do fold into "N more".
 - **Sell**: your stuff: Post (price each, gain), Undercut, Vendor, Hold, Mail. One press, one action:
   **Post 2/6 · Mithril Bar ×20 · 31s** (Skip), **Repost** (cancels one undercut auction; back in the
   queue), **Collect** at the mailbox, **Sell** at a merchant. Price: the live lowest (your own matched),
   never under 60% of usual, the vendor or the analyser's floor: Hold.
-- **Deals**: cheap now against usual, steady supply, sells. One click opens the Auctionator search.
-- **Vendor**: auctions below vendor price; vendors worth a trip.
+- **Buy**: calls, deals, auctions under the vendor price, vendors worth a trip; a trust word per row
+  (Sure, Likely; "?" only under Show all). Press once: live check, **Buy 12 · ≤9s · +1g 40s**.
+  Again within 15 s: buy (a commodity: Buy, then Pay). Never over the max, a quarter of your gold
+  at most; "Gone · now 12s" when it moved. A receipt checks the gold and the units.
 - **Ledger**: your recipes, every profession: Cost, Profit, Make / Wait / Skip. Click a craft: its mats go to Mastercraft's tracker.
 - **Crates**: Waylaid Crates by cost per Merchant's Favor (crate + cheapest bundle, today's prices). Click one: its bundles, and the AH search.
 - **Writs**: Craftsman's Writs by cost per reputation (writ + the item it asks, less the coin pouch), done today last; the receipt road (crates + Forged Delivery Receipt) on top to beat.
@@ -43,7 +46,9 @@ and TSM when present. The ages show as "Calls 3h · Prices 1h". No scan: "Scan f
 The addon records what you hold, sell, post and spend, for the analyser.
 Fields: [docs/CONTRACT.md](docs/CONTRACT.md). Reasoning: [docs/DESIGN.md](docs/DESIGN.md).
 
-Never automates: every post, cancel, sale or mail take is one press of yours.
+Never automates: every buy, post, cancel, sale or mail take is one press of yours.
+Live prices come from every search at the house, yours or Auctionator's (the idea and getters
+from KorwinEconomy, MIT, Copyright (c) 2026 handmade0octopus).
 
 ## Tests
 
@@ -52,4 +57,6 @@ lua5.1 tests\test_logic.lua .
 lua5.1 tests\test_money.lua .
 lua5.1 tests\test_prices.lua .
 lua5.1 tests\test_pad.lua .
+lua5.1 tests\test_buy.lua .
+lua5.1 tests\test_buyflow.lua .
 ```

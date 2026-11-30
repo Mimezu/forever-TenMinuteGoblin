@@ -1,8 +1,8 @@
 ## Interface: 16001
 ## Title: Ten Minute Goblin
-## Notes: Deals, vendor flips, the Smith Ledger and a sell word on every item
+## Notes: Buy and sell in two presses, the Smith Ledger and a sell word on every item
 ## Author: Mimezu
-## Version: 0.12.0
+## Version: 0.13.0
 ## Dependencies: Auctionator
 ## OptionalDeps: TenMinuteGoblinData, TradeSkillMaster, ForeverNames
 ## SavedVariables: TenMinuteGoblinDB
@@ -19,6 +19,7 @@ Writs.lua
 Skin.lua
 Core.lua
 Sell.lua
+Buy.lua
 UI.lua
 Pad.lua
 HelperRow.lua

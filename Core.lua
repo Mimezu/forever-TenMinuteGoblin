@@ -454,8 +454,16 @@ local function TierItem(itemID)
   return C_AuctionHouse and C_AuctionHouse.MakeItemKey and Safe(C_AuctionHouse.MakeItemKey, itemID) or nil
 end
 
+local tierHoldUntil = 0
+-- A buy waiting for its press holds our queries (a search of ours would make
+-- the house drop the purchase); the player's own searches still count.
+function G.TierHold(seconds)
+  tierHoldUntil = (seconds and seconds > 0) and (GetTime() + seconds) or 0
+end
+
 local function TierNext()
   if tierBusy or not AHOpen() then return end
+  if GetTime() < tierHoldUntil then C_Timer.After(1, TierNext) return end
   if (GetTime() - playerSearchAt) < 8 then C_Timer.After(2, TierNext) return end
   if C_AuctionHouse.IsThrottledMessageSystemReady and Safe(C_AuctionHouse.IsThrottledMessageSystemReady) == false then
     C_Timer.After(1, TierNext) return
@@ -473,12 +481,28 @@ local function TierNext()
   C_Timer.After(6, function() if tierBusy == itemID and GetTime() - tierSentAt >= 6 then tierBusy = nil; TierNext() end end)
 end
 
-local function TierStore(itemID, results)
+-- full: the client holds every listing (HasFull*); a partial list still has
+-- the cheapest, but an empty partial one says nothing.
+-- kind: "commodity" (bought by units) | "item" (auctions bought whole).
+local function TierStore(itemID, results, full, kind)
   local tiers = L.Tiers(results)
-  G.tiers[itemID] = { list = tiers, at = Now(), basis = L.TierBasis(tiers) }
+  if #tiers == 0 and full == false then return end
+  G.tiers[itemID] = { list = tiers, at = Now(), basis = L.TierBasis(tiers), full = full ~= false, kind = kind }
   if tierBusy == itemID then tierBusy = nil end
   G.Changed("prices")
   C_Timer.After(TIER_GAP, TierNext)
+end
+
+-- The reading Prices.lua's Now takes when it is newer than the scan: the
+-- lowest listed unit (anyone's, as Auctionator records it), nil when sold out.
+P.env.tier = function(itemID)
+  local t = G.tiers[itemID]
+  if type(t) ~= "table" then return nil end
+  local others, own = L.TierLows(t.list)
+  local low = others
+  if own and (low == nil or own < low) then low = own end
+  if low == nil and not t.full then return nil end
+  return { low = low, at = t.at }
 end
 
 -- A value the client may hand out as a secret: nil then.
@@ -496,32 +520,74 @@ local function OwnUnits(r, qty)
   return Plain(r.containsOwnerItem) == true and qty or 0
 end
 
-function G.TierResults(itemID)
-  if not (C_AuctionHouse and C_AuctionHouse.GetNumCommoditySearchResults) then return end
+-- The listings the client holds for an item, after any search: ours (the tier
+-- queue), the player's own or Auctionator's (read, never asked: the getters
+-- send nothing). kind: "commodity" | "item" from the event, nil for our own
+-- query (whichever the house answered). itemKey: the event's key (an item
+-- search's own level), else the plain one. A suffixed green or a pet is its
+-- own market: never stored under the item.
+-- The passive read follows KorwinEconomy's Auction.CommodityResults /
+-- ItemResults (MIT, Copyright (c) 2026 handmade0octopus), written our way.
+local function CommodityResults(itemID)
   local results = {}
-  local n = Safe(C_AuctionHouse.GetNumCommoditySearchResults, itemID) or 0
-  if n > 0 then
-    for i = 1, n do
-      local r = Safe(C_AuctionHouse.GetCommoditySearchResultInfo, itemID, i)
-      local unit = type(r) == "table" and tonumber(Plain(r.unitPrice)) or nil
-      if unit then
-        local qty = tonumber(Plain(r.quantity)) or 1
-        table.insert(results, { unit = unit, qty = qty, own = OwnUnits(r, qty) })
-      end
-    end
-  else
-    local key = TierItem(itemID)
-    local m = key and C_AuctionHouse.GetNumItemSearchResults and Safe(C_AuctionHouse.GetNumItemSearchResults, key) or 0
-    for i = 1, m do
-      local r = Safe(C_AuctionHouse.GetItemSearchResultInfo, key, i)
-      local buyout = type(r) == "table" and tonumber(Plain(r.buyoutAmount)) or nil
-      if buyout and buyout > 0 then
-        local qty = tonumber(Plain(r.quantity)) or 1
-        table.insert(results, { unit = math.floor(buyout / qty), qty = qty, own = OwnUnits(r, qty) })
-      end
+  local n = tonumber(Plain(Safe(C_AuctionHouse.GetNumCommoditySearchResults, itemID))) or 0
+  for i = 1, n do
+    local r = Safe(C_AuctionHouse.GetCommoditySearchResultInfo, itemID, i)
+    local unit = type(r) == "table" and tonumber(Plain(r.unitPrice)) or nil
+    if unit then
+      local qty = tonumber(Plain(r.quantity)) or 1
+      table.insert(results, { unit = unit, qty = qty, own = OwnUnits(r, qty) })
     end
   end
-  TierStore(itemID, results)
+  local full = true
+  if C_AuctionHouse.HasFullCommoditySearchResults then full = Plain(Safe(C_AuctionHouse.HasFullCommoditySearchResults, itemID)) ~= false end
+  return results, full, n
+end
+
+local function ItemResults(key)
+  local results = {}
+  local m = key and C_AuctionHouse.GetNumItemSearchResults and tonumber(Plain(Safe(C_AuctionHouse.GetNumItemSearchResults, key))) or 0
+  for i = 1, m do
+    local r = Safe(C_AuctionHouse.GetItemSearchResultInfo, key, i)
+    local buyout = type(r) == "table" and tonumber(Plain(r.buyoutAmount)) or nil
+    if buyout and buyout > 0 then
+      local qty = math.max(1, tonumber(Plain(r.quantity)) or 1)
+      table.insert(results, { unit = math.floor(buyout / qty), qty = qty, own = OwnUnits(r, qty),
+        auction = tonumber(Plain(r.auctionID)), buyout = buyout })
+    end
+  end
+  local full = true
+  if key and C_AuctionHouse.HasFullItemSearchResults then full = Plain(Safe(C_AuctionHouse.HasFullItemSearchResults, key)) ~= false end
+  return results, full, m
+end
+
+local function PlainKey(itemKey)
+  if type(itemKey) ~= "table" then return false end
+  local suffix, pet = tonumber(Plain(itemKey.itemSuffix)) or 0, tonumber(Plain(itemKey.battlePetSpeciesID)) or 0
+  return suffix == 0 and pet == 0
+end
+
+function G.TierResults(itemID, itemKey, kind)
+  if not (C_AuctionHouse and C_AuctionHouse.GetNumCommoditySearchResults) or type(itemID) ~= "number" then return end
+  if kind == "commodity" then
+    local results, full = CommodityResults(itemID)
+    TierStore(itemID, results, full, "commodity")
+    return
+  end
+  if kind == "item" then
+    if not PlainKey(itemKey) then return end
+    local results, full = ItemResults(itemKey)
+    TierStore(itemID, results, full, "item")
+    return
+  end
+  local results, full, n = CommodityResults(itemID)
+  local kind = "commodity"
+  if n == 0 then
+    local m
+    results, full, m = ItemResults(TierItem(itemID))
+    kind = m > 0 and "item" or nil
+  end
+  TierStore(itemID, results, full, kind)
 end
 
 -- A live tier young enough to price a post (L.TIER_FRESH), or nil.
@@ -620,9 +686,11 @@ function G.SnapshotBags()
   bagTimer = nil
   local bags, greens = {}, {}
   ReadBags(0, NUM_BAG_SLOTS or 4, bags, greens)
+  local before = me.inventory.bags or {}
   me.inventory.bags, me.inventory.greens = bags, greens
   me.inventory.updated.bags = Now()
   G.bagReadAt = GetTime()
+  if G.CraftBagGain then Safe(G.CraftBagGain, before, bags) end
   me.gold = GetMoney()
   G.Changed("inventory")
   G.CheckBuyCalls()
@@ -1744,8 +1812,19 @@ function G.Calls()
       if level then floor = math.floor(level * (G.Rules().holdBelow or 0.75)) end
     end
     return { floor = floor, held = G.Holdings(call.id), sellPrice = G.SellPrice(call.id), rules = G.Rules(),
-      expiries = G.Expiries(call.id) }
+      expiries = G.Expiries(call.id), sellMax = item and tonumber(item.sellMax) or nil }
   end)
+  -- no post asks above the analyser's sellMax (a spike or a bait low), live or not
+  for _, call in ipairs(mine) do
+    if call.act == "post" and call.done == nil and call.id and type(call.price) == "number" then
+      local item = P.DataItem(call.id)
+      local sellMax = item and tonumber(item.sellMax)
+      if sellMax and sellMax > 0 and call.price > sellMax then
+        call.analyserPrice = call.analyserPrice or call.price
+        call.price = sellMax
+      end
+    end
+  end
   G.hiddenCrafts = (hiddenCrafts or 0) + (hiddenLive or 0)
   -- buy calls ask for what he still needs after the stock he can reach, and
   -- are priced by the live tiers when the house gave them
@@ -1762,6 +1841,8 @@ function G.Calls()
         local units, cost, avg = L.TierBuy(tiers.list, call.qty or 1, call.price)
         call.listed, call.tierCost, call.tierUnit = units, cost, avg
         if units > 0 and call.qty and units < call.qty then call.qty = units end
+        -- a fresh reading with nothing under the max: gone (a sold-out deal drops at once)
+        if units == 0 and G.FreshTier(call.id) and (tiers.full or #tiers.list > 0) and not (call.suffix or call.where == "Trade chat") then call.qty = 0 end
       end
     end
     if not (call.act == "buy" and call.done == nil and call.qty == 0) then table.insert(keptNeed, call) else G.hiddenCrafts = G.hiddenCrafts + 1 end
@@ -1899,7 +1980,71 @@ function G.Crafted(spellID)
     end
   end
   CAP.LotAdd(db.lots, schematic.outputItemID, schematic.quantityMin or 1, cost, Now(), { made = true })
+  return schematic.outputItemID, schematic.quantityMin or 1, cost
 end
+
+-- R7: a craft call is done when he makes the item: the cast (the recipe by its
+-- id, else its name), or the product arriving in the bags right after a
+-- craft while the call is open. qty adds up; basis = the mats' cost when known.
+local craftCast = 0      -- GetTime() of his last profession cast
+local craftCredited = {} -- itemID -> GetTime() the cast counted it (the bag read then does not)
+-- Every craft call the analyser issued, whatever the Ledger's live verdict or
+-- the mode hides (he made it: it counts).
+local function CraftCalls()
+  local data = P.Data()
+  local out = {}
+  for _, call in ipairs(L.Calls(data and data.advice, Now(), db.calls)) do
+    if call.act == "craft" and (call.who == nil or call.who == myKey) then out[#out + 1] = call end
+  end
+  return out
+end
+
+function G.CraftMade(itemID, qty, basis, viaCast)
+  if type(itemID) ~= "number" then return nil end
+  qty = (type(qty) == "number" and qty > 0) and qty or 1
+  local mine = CraftCalls()
+  local call = L.CraftCall(mine, itemID)
+  if not call then
+    -- a call already marked done keeps counting what he makes on it
+    for _, c in ipairs(mine) do
+      if c.act == "craft" and c.id == itemID and c.done ~= nil and (Now() - (tonumber(c.done) or 0)) < 3600 then call = c break end
+    end
+  end
+  if not call then return nil end
+  if viaCast then craftCredited[itemID] = GetTime() end
+  local o = type(db.calls[call.call]) == "table" and db.calls[call.call] or {}
+  local extra = { id = itemID, qty = (o.qty or 0) + qty }
+  if type(basis) == "number" and basis > 0 then extra.basis = (o.basis or 0) + math.floor(basis) end
+  G.SetCallState(call.call, "done", extra)
+  return call
+end
+
+local function OnCraftCast(spellID, recipe)
+  local out, n, cost
+  if C_TradeSkillUI and C_TradeSkillUI.GetRecipeSchematic then out, n, cost = G.Crafted(spellID) end
+  if not out then
+    local name = C_Spell and C_Spell.GetSpellName and Safe(C_Spell.GetSpellName, spellID) or (GetSpellInfo and Safe(GetSpellInfo, spellID))
+    local known = L.RecipeBySpell(me.recipes, spellID, Plain(name))
+    if known then out, n = known.out, known.n end
+  end
+  -- (only a recipe's cast opens the bag check: a mount in the window is none)
+  if out or recipe then craftCast = GetTime() end
+  if out then G.CraftMade(out, n, cost, true) end
+end
+G.OnCraftCast = OnCraftCast
+
+-- The bags gained a called product: made, when a profession cast came just before
+-- (the bag read trails the cast by 3 s) and the cast did not count it already.
+local function CraftBagGain(before, after)
+  if (GetTime() - craftCast) > 30 or ctx.ah or ctx.mail or ctx.merchant then return end
+  for _, call in ipairs(CraftCalls()) do
+    local id = call.done == nil and call.id or nil
+    if id and (after[id] or 0) > (before[id] or 0) and not (craftCredited[id] and GetTime() - craftCredited[id] < 30) then
+      G.CraftMade(id, after[id] - (before[id] or 0))
+    end
+  end
+end
+G.CraftBagGain = CraftBagGain
 
 -- Trade chat: WTB / WTS lines with item links, data only.
 function G.TradeLine(text, sender, zoneChannelID)
@@ -2066,9 +2211,20 @@ local function HookBuying()
   if not (C_AuctionHouse and hooksecurefunc) then return end
   if type(C_AuctionHouse.PlaceBid) == "function" then
     hooksecurefunc(C_AuctionHouse, "PlaceBid", function(auctionID, amount)
-      if type(auctionID) == "number" then bids[auctionID] = { amount = tonumber(amount), t = GetTime() } end
+      if type(auctionID) == "number" then
+        local b = bids[auctionID] or {}
+        b.amount, b.t = tonumber(amount), GetTime()
+        bids[auctionID] = b
+      end
     end)
   end
+end
+
+-- The Buy press names the auction it bids on (item, units) before PlaceBid:
+-- the purchase then counts for that item, whatever search is open.
+function G.NoteBid(auctionID, itemID, qty)
+  if type(auctionID) ~= "number" then return end
+  bids[auctionID] = { id = itemID, qty = qty, t = GetTime() }
 end
 
 -- Post call done: the item sits in the owned auctions.
@@ -2456,13 +2612,23 @@ end
 function handlers.TRAINER_UPDATE() C_Timer.After(0.5, G.CaptureTrainer) end
 function handlers.TRAINER_CLOSED() ctx.trainer = false end
 
-function handlers.COMMODITY_SEARCH_RESULTS_UPDATED(itemID)
-  if tierBusy == itemID then G.TierResults(itemID) end
+-- Every search's results, whoever asked (ours, his, Auctionator's): the live
+-- tiers every page reads, so a sold-out deal drops at once.
+local function SearchResults(kind, arg)
+  if kind == "commodity" then
+    local id = tonumber(Plain(arg))
+    if id then G.TierResults(id, nil, tierBusy == id and nil or "commodity") end
+  else
+    local id = type(arg) == "table" and tonumber(Plain(arg.itemID)) or nil
+    if id then
+      if tierBusy == id then G.TierResults(id) else G.TierResults(id, arg, "item") end
+    end
+  end
 end
-function handlers.ITEM_SEARCH_RESULTS_UPDATED(itemKey)
-  local id = type(itemKey) == "table" and itemKey.itemID or nil
-  if id and tierBusy == id then G.TierResults(id) end
-end
+function handlers.COMMODITY_SEARCH_RESULTS_UPDATED(itemID) SearchResults("commodity", itemID) end
+function handlers.COMMODITY_SEARCH_RESULTS_ADDED(itemID) SearchResults("commodity", itemID) end
+function handlers.ITEM_SEARCH_RESULTS_UPDATED(itemKey) SearchResults("item", itemKey) end
+function handlers.ITEM_SEARCH_RESULTS_ADDED(itemKey) SearchResults("item", itemKey) end
 function handlers.AUCTION_HOUSE_THROTTLED_MESSAGE_DROPPED()
   if tierBusy then table.insert(tierQueue, 1, tierBusy); tierBusy = nil; C_Timer.After(3, TierNext) end
 end
@@ -2495,6 +2661,7 @@ function handlers.COMMODITY_PURCHASED(itemID, quantity)
   G.CompleteBuy(itemID, quantity, ctx.commodityTotal, false)
   G.MailBound(itemID, quantity)
   ctx.commodityTotal = nil
+  if G.Buy and G.Buy.Purchased then G.Buy.Purchased(itemID, quantity) end
 end
 -- AUCTION_HOUSE_PURCHASE_COMPLETED(auctionID): an item bought outright; the
 -- item is the call whose search is open, the price the bid placed
@@ -2502,9 +2669,13 @@ function handlers.AUCTION_HOUSE_PURCHASE_COMPLETED(auctionID)
   ctx.ahEvent, ctx.ahEventAt = "buy", GetTime()
   local bid = bids[auctionID]
   bids[auctionID] = nil
-  if active and active.call then
+  if bid and bid.id then
+    G.CompleteBuy(bid.id, bid.qty or 1, bid.amount, false)
+    G.MailBound(bid.id, bid.qty or 1)
+  elseif active and active.call then
     G.CompleteBuy(active.id, active.call.qty and 1 or 1, bid and bid.amount or nil, false)
   end
+  if G.Buy and G.Buy.Purchased then G.Buy.Purchased(bid and bid.id, bid and bid.qty or 1, auctionID) end
 end
 
 function handlers.TRADE_SKILL_SHOW() CaptureRecipesSoon() end
@@ -2518,9 +2689,16 @@ function handlers.UNIT_SPELLCAST_SUCCEEDED(unit, _, spellID)
   local skill = type(name) == "string" and GATHER_SPELLS[name] or nil
   if skill then
     lastGather = { skill = skill, at = GetTime() }
-  elseif C_TradeSkillUI and C_TradeSkillUI.GetRecipeInfo and (TradeSkillFrame or ProfessionsFrame) then
-    local info = Safe(C_TradeSkillUI.GetRecipeInfo, spellID)
-    if type(info) == "table" and info.learned then Safe(G.Crafted, spellID) end
+  else
+    local info = C_TradeSkillUI and C_TradeSkillUI.GetRecipeInfo and (TradeSkillFrame or ProfessionsFrame) and Safe(C_TradeSkillUI.GetRecipeInfo, spellID)
+    if type(info) == "table" and Plain(info.learned) then
+      Safe(G.OnCraftCast, spellID, true)
+    else
+      -- a window shown without the recipe API's word: a cast of a recipe he captured (by id, else name)
+      for _, frame in ipairs({ TradeSkillFrame, ProfessionsFrame, CraftFrame }) do
+        if type(frame) == "table" and frame.IsShown and frame:IsShown() then Safe(G.OnCraftCast, spellID) break end
+      end
+    end
   end
 end
 function handlers.CHAT_MSG_CHANNEL(text, sender, _, _, _, _, zoneChannelID)
@@ -2621,8 +2799,8 @@ SlashCmdList.TENMINUTEGOBLIN = function(text)
     db.settings[text] = not db.settings[text]
     Print(text .. " " .. (db.settings[text] and "on" or "off"))
   elseif text == "help" then
-    Print("/goblin today | sell | deals | vendor | ledger | money | scan | tracker | briefing | tooltip")
-  elseif text ~= "" and ({ today = 1, sell = 1, deals = 1, vendor = 1, ledger = 1, money = 1 })[text] then
+    Print("/goblin today | sell | buy | ledger | money | scan | tracker | briefing | tooltip")
+  elseif text ~= "" and ({ today = 1, sell = 1, buy = 1, deals = 1, vendor = 1, ledger = 1, money = 1 })[text] then
     G.Open(text)
   else
     G.Toggle()

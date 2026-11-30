@@ -66,8 +66,9 @@ The analyser sees the inventory only from the last logout (none at all on the fi
 hedges with "If you have". The addon sees the bags live, so a post, hold or vendor call of an
 item held nowhere on the account is dropped before the mode cap, and the cap's four Adventure
 slots go to calls he can carry out. The Today page reads top down in the order he works:
-plan line, calls, Hold / Post / Vendor from the bags, Deals, Vendor flips, Craft, Visit, then
-the analyser's notes and the day's log. Sections that open a list carry a small arrow. With no
+plan line, calls, one "Sell n" and one "Buy n" line (the bags and the buys have their own pages),
+Holding, Later, then the analyser's notes and the day's log. Calls of the kinds he ignores
+(the analyser's `quiet`) fold into one "N more" line; Buy still lists them. Sections that open a list carry a small arrow. With no
 prices yet the one next step is on the page: "Open the auction house", then "Scan first" with
 its button.
 
@@ -82,9 +83,25 @@ undercut only by someone else's listing: the live tiers keep his units apart, so
 stack never flags his pricier one. Repost cancels only when the new price holds the floor (else
 the deposit is lost for nothing). Studied from Forever Profiteer's notes, written our own way.
 
+## Buy
+
+Deals, vendor flips and the buy calls on one page, each row with the analyser's trust word (a "?"
+item only under Show all). A press checks before it spends: the first press reads the live tier
+(no query when it is under 5 min old), and the button says what the second press would do: "Buy 12
+· ≤9s · +1g 40s" (units at or under the max, the dearest unit, the gain after the 5% cut). Within
+15 s the second press buys: an item auction is one `PlaceBid` (whole, the cheapest not his); a
+commodity is `StartCommoditiesPurchase`, and the third press pays once the house's quote is no more
+than the plan, because Confirm needs the quote and the quote needs the server, so the two can never
+share a press. The price moved over the max: "Gone · now 12s", nothing bought. One buy spends at most a
+quarter of his gold unless the call says `spend`. A receipt line then compares the gold and the units
+with the plan. While a row waits for its press the addon's own queries wait (a search would make the
+house drop the purchase). Every search's results, whoever asked (him, Auctionator, us), are read into
+the same live tiers, so a sold-out deal leaves every page at once (idea and getters from KorwinEconomy,
+MIT; the press-twice flow from Forever Profiteer's notes, written our own way).
+
 ## Left out, on purpose
 
-- No automated buying, posting or cancelling: each post, cancel, vendor batch or mail take is one press.
+- No automated buying, posting or cancelling: each buy, post, cancel, vendor batch or mail take is one press.
 - No scrolling lists: fixed pages of nine big rows, so gamepad smart navigation works.
 - No watch list: Hold rows and held flips are the reminders.
 - Bumper/d-pad mode change: the segments are plain buttons the pad can focus.
