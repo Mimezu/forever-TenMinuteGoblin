@@ -126,6 +126,10 @@ function UI.AttachPad(window, pages, tabs)
     if c and c:IsShown() then return c end
     local page = UI.Current()
     if not page then return nil end
+    -- Sell at the house, the mailbox or a merchant: its first press (A, A, A)
+    local bar = rawget(page, "bar")
+    local press = bar and bar.first
+    if press and press:IsShown() and press:IsEnabled() then return press end
     return FirstRow(page) or (page.action:IsShown() and page.action or nil)
   end
 

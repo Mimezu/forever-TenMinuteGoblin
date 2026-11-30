@@ -79,6 +79,14 @@ eq(today.thumb.padSkip, true, "the thumb out of the ring")
 
 -- first: the first row, past the label
 eq(opts.first(), today.rows[2], "first: the first row under the label")
+-- Sell at the house: its live press first (A, A, A posts the queue)
+local press = Frame(today)
+function press:IsEnabled() return self.enabled ~= false end
+today.bar = { first = press }
+eq(opts.first(), press, "first: the bar's live press")
+press.enabled = false
+eq(opts.first(), today.rows[2], "a press that can't act: the first row again")
+today.bar = nil
 
 -- down at the bottom row scrolls one
 pad:Set(today.rows[9])

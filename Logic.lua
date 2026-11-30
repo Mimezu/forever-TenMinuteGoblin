@@ -799,13 +799,15 @@ end
 -- Live tiers: the cheapest listings of one item, read at the house
 ---------------------------------------------------------------------------
 
--- results: list of { unit, qty } in any order -> tiers sorted by unit, with
--- a running total (cum).
+-- results: list of { unit, qty, own } in any order -> tiers sorted by unit,
+-- with a running total (cum). own: how many of the units are the player's.
 function L.Tiers(results)
   local tiers = {}
   for _, r in ipairs(results or {}) do
     if type(r.unit) == "number" and r.unit > 0 and (r.qty or 1) > 0 then
-      table.insert(tiers, { unit = r.unit, qty = r.qty or 1 })
+      local qty = r.qty or 1
+      local own = math.max(0, math.min(qty, tonumber(r.own) or 0))
+      table.insert(tiers, { unit = r.unit, qty = qty, own = own > 0 and own or nil })
     end
   end
   table.sort(tiers, function(a, b) return a.unit < b.unit end)
@@ -2192,6 +2194,193 @@ end
 function L.PadGroups(models, rows)
   if #Sections(models) > 0 then return true, "Groups" end
   return #models > rows, "Pages"
+end
+
+---------------------------------------------------------------------------
+-- Sell: what the bags fetch at the house, the auctions undercut, the
+-- vendor's batches and the mail. Every protected call is the player's press
+-- (Sell.lua); these only decide.
+---------------------------------------------------------------------------
+L.SELL_FLOOR = 0.6     -- never post under 60% of the usual (a dump, a bait)
+L.VENDOR_BATCH = 12    -- stacks per merchant press: the buyback tab holds 12
+L.TIER_FRESH = 300     -- a live tier this young prices a post
+
+-- The lowest a post may ask: 60% of the usual, what the vendor pays after the
+-- house's cut, and the analyser's cost floor. nil without any of them.
+function L.SellFloor(usual, vendor, costFloor, cut)
+  cut = cut or L.AH_CUT
+  local floor = 0
+  if type(usual) == "number" and usual > 0 then floor = math.ceil(usual * L.SELL_FLOOR) end
+  if type(vendor) == "number" and vendor > 0 and cut > 0 then floor = math.max(floor, math.ceil(vendor / cut)) end
+  if type(costFloor) == "number" and costFloor > 0 then floor = math.max(floor, math.ceil(costFloor)) end
+  return floor > 0 and floor or nil
+end
+
+-- The lowest unit others list, and the player's own lowest, in live tiers
+-- ({ unit, qty, own }). A tier only his counts as his, never as theirs.
+function L.TierLows(tiers)
+  local others, own
+  for _, t in ipairs(tiers or {}) do
+    local mine = math.min(t.qty or 1, tonumber(t.own) or 0)
+    if (t.qty or 1) - mine > 0 and (others == nil or t.unit < others) then others = t.unit end
+    if mine > 0 and (own == nil or t.unit < own) then own = t.unit end
+  end
+  return others, own
+end
+
+-- The post price: match the live lowest; when the player's own auction is
+-- the lowest, match his (never undercut himself). opts = { tiers (live, nil
+-- when not asked yet), ownUnit (his cheapest auction from the owned list),
+-- now (the last known minimum, for an estimate before the house answers),
+-- usual, vendor (per unit), costFloor, cut }.
+-- Returns { word = "Post" | "Hold" | nil, price, floor, low (theirs),
+-- mine (his own price matched), est (no live tier yet), why }.
+function L.PostPrice(opts)
+  opts = opts or {}
+  local floor = L.SellFloor(opts.usual, opts.vendor, opts.costFloor, opts.cut)
+  local others, ownTier = L.TierLows(opts.tiers)
+  local own = ownTier
+  if type(opts.ownUnit) == "number" and opts.ownUnit > 0 and (own == nil or opts.ownUnit < own) then own = opts.ownUnit end
+  local out = { floor = floor, low = others }
+  local price
+  if others and not (own and own <= others) then
+    price, out.why = others, "Lowest"
+  elseif own then
+    price, out.mine, out.why = own, true, "Yours"
+  elseif opts.tiers ~= nil then
+    price, out.why = opts.usual, "None listed"
+  else
+    out.est = true
+    price, out.why = opts.now or opts.usual, "Last scan"
+  end
+  if type(price) ~= "number" or price <= 0 then out.why = "No price" return out end
+  out.price = math.floor(price)
+  if floor and out.price < floor then
+    out.word, out.why = "Hold", "Low today"
+  else
+    out.word = "Post"
+  end
+  return out
+end
+
+-- A post's money: units x price after the cut, less the deposit; worth it
+-- only when it beats the vendor by more than the deposit at risk.
+-- Returns gain (copper), worth (bool).
+function L.PostGain(price, qty, deposit, vendor, cut)
+  if type(price) ~= "number" then return nil, false end
+  qty = math.max(1, tonumber(qty) or 1)
+  local net = math.floor(price * qty * (cut or L.AH_CUT))
+  deposit = tonumber(deposit) or 0
+  local vendorTotal = (tonumber(vendor) or 0) * qty
+  return net - deposit, (net - vendorTotal) > deposit
+end
+
+-- The duration a post asks: the analyser's hours when it sends them (the
+-- nearest the client offers), else the middle one for a fast seller and the
+-- longest otherwise (2 / 8 / 24 h here, so 8 h or 24 h). Returns index, hours.
+function L.PostDuration(hours, sells, durations)
+  durations = (type(durations) == "table" and #durations > 0) and durations or { 2, 8, 24 }
+  hours = tonumber(hours)
+  if hours and hours > 0 then
+    local best
+    for i, d in ipairs(durations) do
+      if best == nil or math.abs(d - hours) < math.abs(durations[best] - hours) then best = i end
+    end
+    return best, durations[best]
+  end
+  local index = (sells == "fast" and #durations >= 2) and (#durations - 1) or #durations
+  return index, durations[index]
+end
+
+-- The post queue: rows whose word is Post, not skipped, the biggest gain
+-- first. Rows: { id, word, gain }.
+function L.PostQueue(rows, skip)
+  local queue = {}
+  for _, r in ipairs(rows or {}) do
+    if r.word == "Post" and not (skip and skip[r.id]) then table.insert(queue, r) end
+  end
+  table.sort(queue, function(a, b)
+    if (a.gain or 0) ~= (b.gain or 0) then return (a.gain or 0) > (b.gain or 0) end
+    return (a.id or 0) < (b.id or 0)
+  end)
+  return queue
+end
+
+-- The player's auctions someone else lists under. owned = { { id, item,
+-- unit, qty } }; lowFn(item) -> others' lowest unit (nil when unknown; his own
+-- cheaper stack never counts: the tiers keep his units apart); floorFn(item)
+-- -> the floor. A row: { id, item, unit, qty, low, word = "Repost" (the low
+-- holds the floor) | "Hold" }, Repost first, the widest gap first.
+function L.Undercuts(owned, lowFn, floorFn)
+  local out = {}
+  for _, a in ipairs(owned or {}) do
+    local low = type(a.unit) == "number" and lowFn and lowFn(a.item) or nil
+    if type(low) == "number" and low < a.unit then
+      local floor = floorFn and floorFn(a.item) or nil
+      table.insert(out, { id = a.id, item = a.item, unit = a.unit, qty = a.qty or 1, low = low,
+        word = (floor and low < floor) and "Hold" or "Repost" })
+    end
+  end
+  table.sort(out, function(a, b)
+    if a.word ~= b.word then return a.word == "Repost" end
+    local ga, gb = (a.unit - a.low) * a.qty, (b.unit - b.low) * b.qty
+    if ga ~= gb then return ga > gb end
+    return (a.id or 0) < (b.id or 0)
+  end)
+  return out
+end
+
+-- One merchant press: up to `limit` unlocked stacks of the items to sell, the
+-- most valuable first. slots = { { bag, slot, id, count, locked, value } },
+-- sell[id] = true. Returns picked, their copper, stacks left after.
+function L.VendorBatch(slots, sell, limit)
+  limit = limit or L.VENDOR_BATCH
+  local candidates = {}
+  for _, s in ipairs(slots or {}) do
+    if sell and sell[s.id] and not s.locked and (s.value or 0) > 0 then table.insert(candidates, s) end
+  end
+  table.sort(candidates, function(a, b)
+    if a.value ~= b.value then return a.value > b.value end
+    if a.bag ~= b.bag then return a.bag < b.bag end
+    return a.slot < b.slot
+  end)
+  local picked, total = {}, 0
+  for i = 1, math.min(limit, #candidates) do
+    picked[i] = candidates[i]
+    total = total + candidates[i].value
+  end
+  return picked, total, #candidates - #picked
+end
+
+-- The mail worth a press: mails = { { index, money, cod, items, gm } } as the
+-- inbox lists them; free = empty bag slots. From the bottom up (the indices
+-- above do not shift); never a COD or a GM letter. A mail with items takes
+-- all (money too) when they fit; with full bags only its money. Returns
+-- index, "all" | "money", or nil, "full" (items left, no room) | nil.
+function L.MailPick(mails, free)
+  free = tonumber(free) or 0
+  local full = false
+  for i = #(mails or {}), 1, -1 do
+    local m = mails[i]
+    if not ((m.cod or 0) > 0 or m.gm) then
+      local items, money = m.items or 0, m.money or 0
+      if items > 0 and free >= items then return m.index, "all" end
+      if money > 0 then return m.index, "money" end
+      if items > 0 then full = true end
+    end
+  end
+  return nil, full and "full" or nil
+end
+
+-- What waits in the mail: mails worth a press, their gold, their items.
+function L.MailSummary(mails)
+  local n, money, items = 0, 0, 0
+  for _, m in ipairs(mails or {}) do
+    if not ((m.cod or 0) > 0 or m.gm) and ((m.money or 0) > 0 or (m.items or 0) > 0) then
+      n, money, items = n + 1, money + (m.money or 0), items + (m.items or 0)
+    end
+  end
+  return n, money, items
 end
 
 return L

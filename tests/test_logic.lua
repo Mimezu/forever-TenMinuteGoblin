@@ -1052,4 +1052,84 @@ end)
 eq(worth, 19000, "stock worth: what sells, at its value, after the cut"); eq(worthN, 2, "two items counted")
 eq(L.StockWorth(nil, function() end), 0, "nothing held")
 
+-- Sell: floor, price, gain, duration, queue -------------------------------
+eq(L.SellFloor(1000, 0, nil), 600, "floor: 60% of the usual")
+eq(L.SellFloor(1000, 950, nil), 1000, "floor: the vendor after the cut beats it (950 / 0.95)")
+eq(L.SellFloor(1000, 100, 1500), 1500, "floor: the analyser's cost floor beats both")
+eq(L.SellFloor(nil, nil, nil), nil, "floor: nothing known, no floor")
+local mixed = L.Tiers({ { unit = 900, qty = 20, own = 20 }, { unit = 1000, qty = 50, own = 5 }, { unit = 1200, qty = 10 } })
+eq(mixed[1].own, 20, "tiers keep his own units"); eq(mixed[3].own, nil, "and none where there are none")
+local theirs, his = L.TierLows(mixed)
+eq(theirs, 1000, "others' low skips the tier that is only his"); eq(his, 900, "his own low")
+local p = L.PostPrice({ tiers = L.Tiers({ { unit = 1100, qty = 5 }, { unit = 1300, qty = 9 } }), usual = 1200, vendor = 100 })
+eq(p.word, "Post", "a live low over the floor posts"); eq(p.price, 1100, "matching the lowest, never 1c under"); eq(p.low, 1100, "the low")
+p = L.PostPrice({ tiers = mixed, usual = 1200 })
+eq(p.price, 900, "his own stack is the lowest: match his"); eq(p.mine, true, "and say so")
+p = L.PostPrice({ tiers = L.Tiers({ { unit = 1000, qty = 3 } }), ownUnit = 950, usual = 1200 })
+eq(p.price, 950, "his cheapest auction from the owned list counts too")
+p = L.PostPrice({ tiers = L.Tiers({ { unit = 800, qty = 3 } }), ownUnit = 950, usual = 1200 })
+eq(p.price, 800, "someone under him: match them"); eq(p.mine, nil, "not his price")
+p = L.PostPrice({ tiers = L.Tiers({ { unit = 500, qty = 1 }, { unit = 1100, qty = 40 } }), usual = 1200 })
+eq(p.word, "Hold", "a low under 60% of the usual: hold, never post under the floor"); eq(p.price, 500, "the low it saw")
+p = L.PostPrice({ tiers = L.Tiers({ { unit = 1100, qty = 1 } }), usual = 1200, costFloor = 1150 })
+eq(p.word, "Hold", "under the analyser's cost floor: hold")
+p = L.PostPrice({ tiers = L.Tiers({ { unit = 110, qty = 1 } }), usual = 120, vendor = 110 })
+eq(p.word, "Hold", "the vendor pays more after the cut: hold (116 floor)")
+p = L.PostPrice({ tiers = {}, usual = 1200 })
+eq(p.word, "Post", "nothing listed: post"); eq(p.price, 1200, "at the usual")
+p = L.PostPrice({ now = 1000, usual = 1200 })
+eq(p.est, true, "no live tier yet: an estimate"); eq(p.price, 1000, "from the last scan")
+p = L.PostPrice({ tiers = {} })
+eq(p.word, nil, "nothing listed and no usual: no price")
+local gain, worth = L.PostGain(1000, 20, 400, 100)
+eq(gain, 18600, "gain: 20 x 10s after the cut less the deposit"); eq(worth, true, "beats the vendor by more than the deposit")
+gain, worth = L.PostGain(120, 1, 30, 100)
+eq(gain, 84, "a small post's gain"); eq(worth, false, "14c over the vendor, a 30c deposit at risk: not worth it")
+eq(select(2, L.PostGain(nil, 1, 0, 0)), false, "no price: not worth it")
+local di, dh = L.PostDuration(nil, "fast", { 2, 8, 24 })
+eq(di, 2, "fast seller: the middle duration"); eq(dh, 8, "8 h here")
+di, dh = L.PostDuration(nil, "slow", { 2, 8, 24 })
+eq(di, 3, "slow seller: the longest"); eq(dh, 24, "24 h")
+eq(select(2, L.PostDuration(nil, "fast", { 12, 24, 48 })), 24, "on 12 / 24 / 48 a fast seller gets 24 h")
+eq(select(2, L.PostDuration(nil, nil, { 12, 24, 48 })), 48, "and the rest 48 h")
+di, dh = L.PostDuration(12, "fast", { 2, 8, 24 })
+eq(di, 2, "the analyser's 12 h: the nearest offered"); eq(dh, 8, "8 h")
+eq(select(2, L.PostDuration(24, "fast", { 2, 8, 24 })), 24, "the analyser's dur wins over the speed")
+local queue = L.PostQueue({ { id = 1, word = "Post", gain = 100 }, { id = 2, word = "Hold", gain = 900 },
+  { id = 3, word = "Post", gain = 500 }, { id = 4, word = "Post", gain = 700 } }, { [4] = true })
+eq(#queue, 2, "queue: posts only, the skipped left out"); eq(queue[1].id, 3, "the biggest gain first")
+
+-- Sell: undercuts, the vendor batch, the mail ----------------------------
+local lows = { [10] = 900, [11] = 1000, [12] = 400 }
+local under = L.Undercuts({
+  { id = 1, item = 10, unit = 1000, qty = 20 }, -- someone at 9s: undercut
+  { id = 2, item = 11, unit = 1000, qty = 5 },  -- the low is his own price: not undercut
+  { id = 3, item = 12, unit = 1000, qty = 1 },  -- undercut, but under the floor
+  { id = 4, item = 13, unit = 1000, qty = 1 },  -- no live price: unknown, never undercut
+}, function(item) return lows[item] end, function(item) return item == 12 and 600 or 500 end)
+eq(#under, 2, "two auctions undercut"); eq(under[1].id, 1, "the repost first"); eq(under[1].word, "Repost", "its low holds the floor")
+eq(under[1].low, 900, "the price it reposts at"); eq(under[2].word, "Hold", "a low under the floor: keep it listed")
+-- his own cheaper stack: tiers 800 (his) and 1000 (others); his 1000 stack is not undercut
+local ownLow = L.TierLows(L.Tiers({ { unit = 800, qty = 10, own = 10 }, { unit = 1000, qty = 4, own = 2 } }))
+eq(#L.Undercuts({ { id = 9, item = 1, unit = 1000, qty = 10 } }, function() return ownLow end), 0, "his own cheaper stack is never an undercut")
+local slots = {}
+for i = 1, 14 do slots[i] = { bag = 0, slot = i, id = 5, count = 1, value = 100 + i } end
+slots[15] = { bag = 1, slot = 1, id = 6, count = 1, value = 5000 }
+slots[16] = { bag = 1, slot = 2, id = 5, count = 1, value = 9000, locked = true }
+local picked, total, left = L.VendorBatch(slots, { [5] = true })
+eq(#picked, 12, "12 stacks a press (the buyback tab)"); eq(picked[1].value, 114, "the most valuable first")
+eq(left, 2, "two stacks for the next press"); eq(total, 12 * 100 + (3 + 4 + 5 + 6 + 7 + 8 + 9 + 10 + 11 + 12 + 13 + 14), "their copper")
+eq(#L.VendorBatch(slots, { [7] = true }), 0, "nothing of the vendor word: nothing sold")
+local mails = { { index = 1, money = 500, items = 0 }, { index = 2, money = 0, items = 2 }, { index = 3, money = 900, cod = 100, items = 1 },
+  { index = 4, items = 0, money = 0 } }
+local mi, how = L.MailPick(mails, 5)
+eq(mi, 2, "from the bottom up, skipping a COD and an empty letter"); eq(how, "all", "items that fit: all")
+mi, how = L.MailPick(mails, 1)
+eq(mi, 1, "bags too full for its two items: the next with gold"); eq(how, "money", "its gold")
+mi, how = L.MailPick({ { index = 1, items = 3 } }, 0)
+eq(mi, nil, "only items and no room: stop"); eq(how, "full", "bags full")
+eq(L.MailPick({}, 4), nil, "empty inbox")
+local mn, mm, mit = L.MailSummary(mails)
+eq(mn, 2, "two mails worth a press"); eq(mm, 500, "their gold"); eq(mit, 2, "their items")
+
 if fails == 0 then print("ok") else print(fails .. " failures"); os.exit(1) end

@@ -15,11 +15,14 @@ G.session = session
 -- What is open and what just happened: the money attribution's context.
 local ctx = { ah = false, merchant = false, mail = false, trainer = false }
 
+-- Every return passes (GetItemInfo's sell price is its 11th, a mail's GM flag its 13th).
+local function Pass(ok, ...)
+  if ok then return ... end
+  return nil
+end
 local function Safe(fn, ...)
   if type(fn) ~= "function" then return nil end
-  local ok, a, b, c, d, e, f, g, h = pcall(fn, ...)
-  if ok then return a, b, c, d, e, f, g, h end
-  return nil
+  return Pass(pcall(fn, ...))
 end
 G.Safe = Safe
 
@@ -478,6 +481,21 @@ local function TierStore(itemID, results)
   C_Timer.After(TIER_GAP, TierNext)
 end
 
+-- A value the client may hand out as a secret: nil then.
+local function Plain(v)
+  if v ~= nil and type(issecretvalue) == "function" and issecretvalue(v) then return nil end
+  return v
+end
+G.Plain = Plain
+
+-- His own units in a result (the Sell page never counts them as an undercut,
+-- and matches his price instead of cutting under it).
+local function OwnUnits(r, qty)
+  local n = tonumber(Plain(r.numOwnerItems))
+  if n then return n end
+  return Plain(r.containsOwnerItem) == true and qty or 0
+end
+
 function G.TierResults(itemID)
   if not (C_AuctionHouse and C_AuctionHouse.GetNumCommoditySearchResults) then return end
   local results = {}
@@ -485,19 +503,42 @@ function G.TierResults(itemID)
   if n > 0 then
     for i = 1, n do
       local r = Safe(C_AuctionHouse.GetCommoditySearchResultInfo, itemID, i)
-      if type(r) == "table" and r.unitPrice then table.insert(results, { unit = r.unitPrice, qty = r.quantity or 1 }) end
+      local unit = type(r) == "table" and tonumber(Plain(r.unitPrice)) or nil
+      if unit then
+        local qty = tonumber(Plain(r.quantity)) or 1
+        table.insert(results, { unit = unit, qty = qty, own = OwnUnits(r, qty) })
+      end
     end
   else
     local key = TierItem(itemID)
     local m = key and C_AuctionHouse.GetNumItemSearchResults and Safe(C_AuctionHouse.GetNumItemSearchResults, key) or 0
     for i = 1, m do
       local r = Safe(C_AuctionHouse.GetItemSearchResultInfo, key, i)
-      if type(r) == "table" and r.buyoutAmount and r.buyoutAmount > 0 then
-        table.insert(results, { unit = math.floor(r.buyoutAmount / (r.quantity or 1)), qty = r.quantity or 1 })
+      local buyout = type(r) == "table" and tonumber(Plain(r.buyoutAmount)) or nil
+      if buyout and buyout > 0 then
+        local qty = tonumber(Plain(r.quantity)) or 1
+        table.insert(results, { unit = math.floor(buyout / qty), qty = qty, own = OwnUnits(r, qty) })
       end
     end
   end
   TierStore(itemID, results)
+end
+
+-- A live tier young enough to price a post (L.TIER_FRESH), or nil.
+function G.FreshTier(itemID)
+  local t = G.tiers[itemID]
+  if t and (Now() - (t.at or 0)) <= L.TIER_FRESH then return t end
+  return nil
+end
+
+-- Ask the house for one item now (the Sell page's press before a post):
+-- first in the queue.
+function G.TierAsk(itemID)
+  if not (AHOpen() and type(itemID) == "number") then return end
+  if tierBusy == itemID then return end
+  for i = #tierQueue, 1, -1 do if tierQueue[i] == itemID then table.remove(tierQueue, i) end end
+  table.insert(tierQueue, 1, itemID)
+  TierNext()
 end
 
 -- The items worth live tiers: open buy calls (at most 20), oldest tiers first.
@@ -509,6 +550,17 @@ function G.FetchTiers()
     if call.act == "buy" and call.done == nil and call.id and #wanted < TIER_MAX then
       local have = G.tiers[call.id]
       if not have or (Now() - have.at) > 120 then table.insert(wanted, call.id) end
+    end
+  end
+  -- then what the Sell page posts and his auctions (undercut or not)
+  local seen = {}
+  for _, id in ipairs(wanted) do seen[id] = true end
+  local sellN = 0
+  for _, id in ipairs(G.SellTierWants and G.SellTierWants() or {}) do
+    if not seen[id] and sellN < TIER_MAX and not G.FreshTier(id) then
+      seen[id] = true
+      sellN = sellN + 1
+      table.insert(wanted, id)
     end
   end
   tierQueue = wanted
@@ -570,6 +622,7 @@ function G.SnapshotBags()
   ReadBags(0, NUM_BAG_SLOTS or 4, bags, greens)
   me.inventory.bags, me.inventory.greens = bags, greens
   me.inventory.updated.bags = Now()
+  G.bagReadAt = GetTime()
   me.gold = GetMoney()
   G.Changed("inventory")
   G.CheckBuyCalls()
@@ -656,6 +709,7 @@ local function DepositFor(location, itemID, qty, index, dur, sellPrice)
   end
   return L.PostDeposit(sellPrice, qty, dur, G.Rules()), true
 end
+G.Durations, G.DepositFor = Durations, DepositFor
 
 -- C_AuctionHouse.PostItem(location, duration, quantity, bid, buyout) and
 -- PostCommodity(location, duration, quantity, unitPrice), observed only.
@@ -722,6 +776,7 @@ function G.SnapshotAuctions()
     return
   end
   local auctions = {}
+  local owned = {} -- each live auction (the Sell page's undercuts), this session only
   local known = {}
   for _, p in ipairs(me.posts) do if p.id then known[p.id] = p end end
   local now = Now()
@@ -739,6 +794,9 @@ function G.SnapshotAuctions()
         entry.n = entry.n + qty
         if unit then entry.price = unit end
         auctions[id] = entry
+        if info.auctionID then
+          table.insert(owned, { id = info.auctionID, item = id, unit = unit, qty = qty, key = info.itemKey, left = info.timeLeftSeconds })
+        end
       end
       if info.auctionID and known[info.auctionID] and info.status ~= 1 then
         M.PostRemaining(known[info.auctionID], qty) -- fewer than posted: the rest sold
@@ -764,6 +822,7 @@ function G.SnapshotAuctions()
   end
   me.inventory.auctions = auctions
   me.inventory.updated.auctions = now
+  G.owned = owned
   G.Changed("inventory")
   G.CheckPostCalls()
 end
@@ -914,6 +973,7 @@ local function OnSystemMessage(text)
   local entry = SaleEntry(itemID, name)
   entry.c = (entry.c or 0) + 1
   entry.last = Now()
+  if G.OnSale then Safe(G.OnSale, itemID, name) end
   G.Changed("sales")
 end
 
@@ -2561,8 +2621,8 @@ SlashCmdList.TENMINUTEGOBLIN = function(text)
     db.settings[text] = not db.settings[text]
     Print(text .. " " .. (db.settings[text] and "on" or "off"))
   elseif text == "help" then
-    Print("/goblin today | deals | vendor | ledger | money | scan | tracker | briefing | tooltip")
-  elseif text ~= "" and ({ today = 1, deals = 1, vendor = 1, ledger = 1, money = 1 })[text] then
+    Print("/goblin today | sell | deals | vendor | ledger | money | scan | tracker | briefing | tooltip")
+  elseif text ~= "" and ({ today = 1, sell = 1, deals = 1, vendor = 1, ledger = 1, money = 1 })[text] then
     G.Open(text)
   else
     G.Toggle()

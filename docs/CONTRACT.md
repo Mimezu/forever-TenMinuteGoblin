@@ -204,7 +204,9 @@ unit price he saw himself beats the vendor cache. Ledger Skill-up rows order ora
 row names what to buy (`name`/`id`, `qty`, `price`, or `items = { { id, name, qty, price } }`);
 several visit calls at one `npc` show as one row ("Buy 3 items at Hagrus"), Done closes them all.
 Post calls may carry `floor` (never post
-under it). The live house re-derives every call whose item has a newer live minimum: a post is
+under it) and `dur` (hours; the Sell page posts with the nearest the client offers, else 8 h for a
+fast seller, 24 h otherwise). The Sell page's own price: the live lowest matched (his own lowest
+matched, never cut under), floor = max(0.6 x level or usual, vendor / 0.95, `floor`, `items[id].floor`). The live house re-derives every call whose item has a newer live minimum: a post is
 priced 1c under the live lowest (never under `floor`, else `items[id].floor`, else `fc.low`, else
 level x holdBelow; a live lowest above the analyser's price lifts it), its gain recomputed; a
 post under the floor becomes "Hold X · Low today" when he holds it, else hides; after 2 expiries of
@@ -240,7 +242,7 @@ vendor) and the product at min(live now, `level`/`anchor`) × 0.95, and shows "L
 
 - `VendorMark(npcID)` → nil or `{ gain, items, why }` (npcID number or string).
 - `OnMarksChanged(fn)`: fn() when prices, merchants or the mode change.
-- `Mode()` → 1 | 2 | 3. `ModeStep(±1)`. `Open(page)`, `Toggle(page)`: today, deals, vendor, ledger, money.
+- `Mode()` → 1 | 2 | 3. `ModeStep(±1)`. `Open(page)`, `Toggle(page)`: today, sell, deals, vendor, ledger, money.
 - `Tracker()`: redraw the on-screen call tracker. `ShowAgain(callId)`: a passed or delayed call back.
 - Key bindings (Bindings.xml, category AddOns): Goblin window, Mode up, Mode down, Call tracker.
   Bind them to the pad's bumpers for the mode.

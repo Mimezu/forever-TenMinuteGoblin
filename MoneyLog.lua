@@ -640,4 +640,28 @@ function M.DurationFrom(secondsLeft, durations)
   return durations[#durations]
 end
 
+-- What a "buyer found" line is worth: the item's post that just left the
+-- owned list (gone within `window` seconds, the newest), else its cheapest
+-- open post (the cheapest sells first). Its units still unsold x its unit,
+-- after the cut. Returns { post, qty, gross, net, exact } or nil. exact: the
+-- auction left the list, so all of its units sold.
+function M.SaleGuess(posts, itemID, now, cut, window)
+  cut, window = cut or 0.95, window or 600
+  local gone, open
+  for _, p in ipairs(posts or {}) do
+    if p.item == itemID and type(p.unit) == "number" and p.unit > 0 and ((p.qty or 1) - (p.soldQty or 0)) > 0 then
+      if p.state == "gone" and (now or 0) - (p.gone or 0) <= window then
+        if gone == nil or (p.gone or 0) > (gone.gone or 0) then gone = p end
+      elseif p.state == nil then
+        if open == nil or p.unit < open.unit or (p.unit == open.unit and (p.t or 0) < (open.t or 0)) then open = p end
+      end
+    end
+  end
+  local p = gone or open
+  if not p then return nil end
+  local qty = (p.qty or 1) - (p.soldQty or 0)
+  local gross = p.unit * qty
+  return { post = p, qty = qty, gross = gross, net = math.floor(gross * cut), exact = gone ~= nil }
+end
+
 return M

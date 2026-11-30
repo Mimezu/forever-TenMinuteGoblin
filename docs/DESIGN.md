@@ -71,9 +71,20 @@ the analyser's notes and the day's log. Sections that open a list carry a small 
 prices yet the one next step is on the page: "Open the auction house", then "Scan first" with
 its button.
 
+## Sell
+
+The question "what do I do with my stuff" on one page. A post matches the live lowest (no 1c
+undercut: matching sells as well and keeps the market where it is); when his own auction is the
+lowest he matches himself. The floor is the largest of 60% of the usual (a dump or a bait), what
+the vendor pays after the cut, and the analyser's floor; under it the row says Hold. A post whose
+deposit is bigger than what the house adds over the vendor goes to the vendor. An auction is
+undercut only by someone else's listing: the live tiers keep his units apart, so his own cheaper
+stack never flags his pricier one. Repost cancels only when the new price holds the floor (else
+the deposit is lost for nothing). Studied from Forever Profiteer's notes, written our own way.
+
 ## Left out, on purpose
 
-- No automated buying, posting or cancelling (protected; the player clicks).
+- No automated buying, posting or cancelling: each post, cancel, vendor batch or mail take is one press.
 - No scrolling lists: fixed pages of nine big rows, so gamepad smart navigation works.
 - No watch list: Hold rows and held flips are the reminders.
 - Bumper/d-pad mode change: the segments are plain buttons the pad can focus.

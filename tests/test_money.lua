@@ -296,4 +296,20 @@ eq(M.MailDoubt(md, nil, nil), false, "no fix day recorded: no marker")
 md.weeks[10] = { ["in:mail"] = 5 }
 eq(M.MailDoubt(md, 100, nil), true, "an old week with mail gold: doubt over All"); eq(M.MailDoubt(md, 100, 99), false, "but not over a period")
 
+-- The sale toast: the post a "buyer found" line stands for
+local sp = {
+  { item = 7, qty = 20, unit = 1000, t = 10 },                               -- open, 10s each
+  { item = 7, qty = 5, unit = 800, t = 20, soldQty = 2 },                     -- open, cheaper, 3 left
+  { item = 7, qty = 10, unit = 1200, t = 5, state = "gone", gone = 990 },     -- just left the list
+  { item = 8, qty = 1, unit = 50000, t = 1, state = "sold" },                 -- sold already
+}
+local guess = M.SaleGuess(sp, 7, 1000)
+eq(guess.qty, 10, "the auction that just left the list: its units"); eq(guess.gross, 12000, "at its unit")
+eq(guess.net, 11400, "after the cut"); eq(guess.exact, true, "exact: it left the list")
+guess = M.SaleGuess(sp, 7, 2000)
+eq(guess.qty, 3, "gone too long ago: the cheapest open post, its units left"); eq(guess.gross, 2400, "3 x 8s")
+eq(guess.exact, false, "a guess")
+eq(M.SaleGuess(sp, 8, 1000), nil, "a sold post is not sold twice")
+eq(M.SaleGuess(sp, 9, 1000), nil, "no post: nothing to show")
+
 if fails == 0 then print("ok") else print(fails .. " failures"); os.exit(1) end

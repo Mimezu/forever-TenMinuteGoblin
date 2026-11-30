@@ -1,5 +1,5 @@
--- The window: one Legacy frame, side tabs (Today, Deals, Vendor, Ledger,
--- Money), one row widget for every list, fixed pages (no scrolling, so the
+-- The window: one Legacy frame, side tabs (Today, Sell, Deals, Vendor, Ledger,
+-- Money, Crates, Writs), one row widget for every list, fixed pages (no scrolling, so the
 -- gamepad's smart navigation walks the rows), and the login briefing.
 local G = TenMinuteGoblin
 local L, P, M, S = G.Logic, G.Prices, G.MoneyLog, G.Skin
@@ -12,6 +12,7 @@ local ROW_H, ROWS = 38, 9
 local ICONS = "Interface\\Icons\\"
 local PAGES = {
   { key = "today", name = "Today", icon = ICONS .. "INV_Misc_Coin_01" },
+  { key = "sell", name = "Sell", icon = ICONS .. "INV_Misc_Bag_08" },
   { key = "deals", name = "Deals", icon = ICONS .. "INV_Misc_Bag_10_Blue" },
   { key = "vendor", name = "Vendor", icon = ICONS .. "INV_Misc_Coin_17" },
   { key = "ledger", name = "Ledger", icon = ICONS .. "Trade_BlackSmithing" },
@@ -385,7 +386,7 @@ end
 -- Row models (the one place lists become rows)
 ---------------------------------------------------------------------------
 
-local WORD_COLORS = { Post = S.GREEN, Hold = { 0.94, 0.75, 0.38 }, Vendor = S.GREY, Make = S.GREEN, Wait = { 0.94, 0.75, 0.38 }, Skip = S.DIM, Fast = S.GREEN, Slow = { 0.94, 0.75, 0.38 }, ["?"] = S.DIM }
+local WORD_COLORS = { Post = S.GREEN, Repost = S.GREEN, Hold = { 0.94, 0.75, 0.38 }, Vendor = S.GREY, Make = S.GREEN, Wait = { 0.94, 0.75, 0.38 }, Skip = S.DIM, Fast = S.GREEN, Slow = { 0.94, 0.75, 0.38 }, ["?"] = S.DIM }
 
 local function ItemIcon(itemID, fallback)
   return G.ItemIcon(itemID) or fallback or ICONS .. "INV_Misc_QuestionMark"
@@ -567,19 +568,6 @@ local function ScanEmpty(withPrices)
   return "Open the auction house", nil
 end
 
-local function BagLists(showAll)
-  local lists = { Post = {}, Hold = {}, Vendor = {}, hidden = 0 }
-  local rows = G.BagRows()
-  local kept, hidden = L.BagAction(rows)
-  if showAll then kept, hidden = rows, 0 end
-  lists.hidden = hidden
-  for _, row in ipairs(kept) do
-    local list = lists[row.word]
-    if list then table.insert(list, BagModel(row)) end
-  end
-  return lists
-end
-
 -- "2 open · 1 done · 1 passed": the day's calls by outcome, zeros left out.
 local function DayCounts()
   local groups = G.DayCalls()
@@ -621,34 +609,28 @@ function UI.TodayView(page)
   for _, note in ipairs(L.Notes(data and data.advice)) do
     if G.Mode() == 3 or not note:lower():match("g/h") then table.insert(notes, note) end
   end
-  local lists = BagLists(page.showAll)
-  page.hidden = lists.hidden + (G.hiddenCrafts or 0)
-  local bagRows = {}
-  for _, m in ipairs(lists.Post) do table.insert(bagRows, m) end
-  for _, m in ipairs(lists.Vendor) do table.insert(bagRows, m) end
-  if #groups.now > 0 or #bagRows > 0 then
-    table.insert(rows, Section("Do now", #groups.now + (#bagRows > 0 and 1 or 0)))
+  page.hidden = G.hiddenCrafts or 0
+  -- the bags live on Sell: one line here opens it
+  local sellN, sellGain = G.Sell.Summary()
+  if #groups.now > 0 or sellN > 0 then
+    table.insert(rows, Section("Do now", #groups.now + (sellN > 0 and 1 or 0)))
     local doneRows = {}
     for _, call in ipairs(groups.now) do
       if call.done ~= nil then table.insert(doneRows, CallModel(call)) else table.insert(rows, CallModel(call)) end
     end
     for _, m in ipairs(doneRows) do table.insert(rows, m) end
-    if #bagRows > 0 then
-      table.insert(rows, Section("Bags", #bagRows, function()
-        UI.Show(page, { title = "Bags", rows = bagRows }, true)
-      end, "Post or sell to a vendor"))
+    if sellN > 0 then
+      table.insert(rows, Section("Sell " .. sellN .. "  \194\183  " .. L.RoundGain(sellGain), nil, function() UI.Select("sell") end))
     end
   end
   local holding = L.Holding(G.db.calls)
-  local holdRows = lists.Hold
-  if #groups.holding > 0 or #holding > 0 or #holdRows > 0 then
-    table.insert(rows, Section("Holding", #groups.holding + #holding + #holdRows))
+  if #groups.holding > 0 or #holding > 0 then
+    table.insert(rows, Section("Holding", #groups.holding + #holding))
     for _, h in ipairs(holding) do
       local m = HoldingModel(h)
       if page.showAll or m.word ~= "Flip" then table.insert(rows, m) else page.hidden = (page.hidden or 0) + 1 end
     end
     for _, call in ipairs(groups.holding) do table.insert(rows, CallModel(call)) end
-    for _, m in ipairs(holdRows) do if not m.call then table.insert(rows, m) end end
   end
   if #groups.later > 0 then
     local nearCalls, farCalls = L.SplitByZone(groups.later, G.me.zone)
@@ -694,6 +676,159 @@ function UI.TodayView(page)
   local empty, action = ScanEmpty("Nothing to do")
   return { title = G.Brief() or "Today", rows = rows, empty = empty, action = action,
     note = #notes > 0 and table.concat(notes, "  \194\183  ") or nil }
+end
+
+---------------------------------------------------------------------------
+-- Sell: what to do with his stuff. Post (the bag's posts at the live price),
+-- Undercut (his auctions someone lists under), Vendor, Hold, Mail; one bar
+-- of presses under the rows (Post, Skip, Repost, Collect, Sell), each one
+-- action per press (Sell.lua).
+---------------------------------------------------------------------------
+
+local function PostModel(r)
+  local parts = { r.qty .. " in bags" }
+  if r.manual then table.insert(parts, "In the AH") elseif r.why then table.insert(parts, r.why) end
+  if r.hours and r.word == "Post" then table.insert(parts, r.hours .. " h") end
+  local tip = {}
+  if r.low then table.insert(tip, "Lowest " .. L.Money(r.low)) end
+  if r.floor then table.insert(tip, "Floor " .. L.Money(r.floor)) end
+  if r.deposit and r.deposit > 0 then table.insert(tip, "Deposit ~" .. L.Money(r.deposit)) end
+  return {
+    icon = r.icon or ItemIcon(r.id), name = r.name, sub = table.concat(parts, "  \194\183  "),
+    word = r.word, wordColor = WORD_COLORS[r.word] or S.DIM,
+    a = r.price and L.MoneyColor(r.price) or nil, aLabel = "Each",
+    b = r.gain and L.RoundGain(r.gain) or nil, bLabel = "Gain", bColor = S.GREEN,
+    onClick = Open(r.name), tip = #tip > 0 and table.concat(tip, "\n") or nil,
+  }
+end
+
+local function UndercutModel(u)
+  local name = G.ItemName(u.item) or ("#" .. u.item)
+  local cost = G.Sell.CancelCost(u.id)
+  return {
+    icon = ItemIcon(u.item), name = G.Sell.Lot(name, u.qty),
+    sub = "Lowest " .. L.RoundMoney(u.low) .. (cost and ("  \194\183  fee " .. L.RoundMoney(cost)) or ""),
+    word = u.word, wordColor = WORD_COLORS[u.word] or S.DIM,
+    a = L.MoneyColor(u.unit), aLabel = "Yours", b = L.MoneyColor(u.low), bLabel = "Lowest",
+    onClick = Open(name),
+  }
+end
+
+local function VendorModel(v)
+  return {
+    icon = v.icon or ItemIcon(v.id), name = v.name, sub = v.qty .. " in bags" .. (v.why and ("  \194\183  " .. v.why) or ""),
+    word = "Vendor", wordColor = WORD_COLORS.Vendor, b = L.MoneyColor(v.value), bLabel = "Vendor", onClick = Open(v.name),
+  }
+end
+
+-- What waits in the mail: live at the mailbox; elsewhere the items seen
+-- there and the sales heard since.
+local function MailModel()
+  local SL = G.Sell
+  if SL.MailOpen() then
+    local n, money, items = L.MailSummary(SL.Inbox())
+    if n == 0 then return nil end
+    return { icon = ICONS .. "INV_Letter_15", name = "Mail " .. n, sub = items .. (items == 1 and " item" or " items"),
+      b = money > 0 and L.MoneyColor(money) or nil, bLabel = "Gold" }
+  end
+  local items = 0
+  for _, n in pairs(G.me and G.me.inventory.mail or {}) do if type(n) == "number" then items = items + n end end
+  local heardN, heardSum = SL.Heard()
+  if items == 0 and heardN == 0 then return nil end
+  return { icon = ICONS .. "INV_Letter_15", name = "Mail", sub = items .. (items == 1 and " item" or " items") .. (heardN > 0 and ("  \194\183  " .. heardN .. " sold") or ""),
+    b = heardN > 0 and ("~" .. L.MoneyColor(heardSum)) or nil, bLabel = "Gold" }
+end
+
+-- The bar under the rows: the presses this place allows, centred.
+local function SellBar(page, plan)
+  local bar, SL = page.bar, G.Sell
+  local st = SL.state
+  local ah, fighting = G.AHOpen(), InCombatLockdown and InCombatLockdown()
+  local shown = {}
+  local queue = SL.Queue(plan)
+  local label, ready
+  if fighting then label, ready = "In combat", false
+  elseif not ah then label, ready = "Open the AH", false
+  elseif #queue == 0 then label, ready = st.posted > 0 and ("Posted " .. st.posted) or "Nothing to post", false
+  elseif SL.note == "Wait" then label, ready = "Wait", true
+  else
+    local head = queue[1]
+    local priced = G.FreshTier(head.id) and not head.est
+    label = "Post " .. (st.posted + 1) .. "/" .. (st.posted + #queue) .. "  \194\183  " .. SL.Lot(head.name, head.postQty)
+      .. "  \194\183  " .. (priced and L.RoundMoney(head.price) or "\226\128\166")
+    ready = true
+  end
+  bar.post.label:SetText(label)
+  bar.post:SetEnabled(ready)
+  table.insert(shown, bar.post)
+  if ah and #queue > 0 and not fighting then table.insert(shown, bar.skip) end
+  local reposts = ah and SL.Reposts(plan) or {}
+  if #reposts > 0 and not fighting then
+    local u = reposts[1]
+    local cost = SL.CancelCost(u.id)
+    bar.repost.label:SetText("Repost " .. (st.reposted + 1) .. "/" .. (st.reposted + #reposts) .. "  \194\183  "
+      .. SL.Lot(G.ItemName(u.item) or "?", u.qty) .. (cost and ("  \194\183  fee " .. L.RoundMoney(cost)) or ""))
+    table.insert(shown, bar.repost)
+  end
+  if SL.MailOpen() and not fighting then
+    local mailLabel, mailReady = SL.MailLabel()
+    if mailLabel then
+      bar.collect.label:SetText(mailLabel)
+      bar.collect:SetEnabled(mailReady ~= false)
+      table.insert(shown, bar.collect)
+    end
+  end
+  if SL.MerchantOpen() and not fighting then
+    local vendorLabel = SL.VendorLabel(plan)
+    if vendorLabel then
+      bar.vendor.label:SetText(vendorLabel)
+      table.insert(shown, bar.vendor)
+    end
+  end
+  for _, b in ipairs(bar.all) do b:Hide() end
+  local width = -8
+  for _, b in ipairs(shown) do width = width + b:GetWidth() + 8 end
+  local x = math.floor((W - width) / 2)
+  for _, b in ipairs(shown) do
+    b:ClearAllPoints()
+    b:SetPoint("TOPLEFT", x, -(HEADER + 6 + ROWS * ROW_H + 4))
+    b:Show()
+    x = x + b:GetWidth() + 8
+  end
+  -- the pad starts on the first press this place allows (A, A, A posts the queue)
+  bar.first = nil
+  for _, b in ipairs(shown) do if b:IsEnabled() then bar.first = b break end end
+end
+
+function UI.SellView(page)
+  page = page or pages.sell
+  local plan = G.Sell.Plan(page.showAll)
+  page.hidden = plan.hidden
+  local rows = {}
+  if #plan.posts > 0 then
+    table.insert(rows, Section("Post", #plan.posts))
+    for _, r in ipairs(plan.posts) do table.insert(rows, PostModel(r)) end
+  end
+  if #plan.undercuts > 0 then
+    table.insert(rows, Section("Undercut", #plan.undercuts))
+    for _, u in ipairs(plan.undercuts) do table.insert(rows, UndercutModel(u)) end
+  end
+  if #plan.vendor > 0 then
+    local total = 0
+    for _, v in ipairs(plan.vendor) do total = total + v.value end
+    table.insert(rows, Section("Vendor", #plan.vendor, nil, L.RoundMoney(total)))
+    for _, v in ipairs(plan.vendor) do table.insert(rows, VendorModel(v)) end
+  end
+  if #plan.holds > 0 then
+    table.insert(rows, Section("Hold", #plan.holds))
+    for _, row in ipairs(plan.holds) do table.insert(rows, BagModel(row)) end
+  end
+  local mail = MailModel()
+  if mail then table.insert(rows, mail) end
+  SellBar(page, plan)
+  local empty, action = ScanEmpty("Nothing to sell")
+  return { title = "Sell", rows = rows, right = P.SourceText(), empty = empty, action = action,
+    rebuild = function() return UI.SellView(page) end }
 end
 
 -- A remembered call as a row: its words from the seen store, the outcome.
@@ -1085,7 +1220,7 @@ function UI.WritsView(page)
     rebuild = function() return UI.WritsView(page) end }
 end
 
-local VIEWS = { today = UI.TodayView, deals = UI.DealsView, vendor = UI.VendorView, ledger = UI.LedgerView, money = UI.MoneyView, crates = UI.CratesView, writs = UI.WritsView }
+local VIEWS = { today = UI.TodayView, sell = UI.SellView, deals = UI.DealsView, vendor = UI.VendorView, ledger = UI.LedgerView, money = UI.MoneyView, crates = UI.CratesView, writs = UI.WritsView }
 
 function UI.Refresh()
   if not (window and window:IsShown() and current) then return end
@@ -1108,6 +1243,8 @@ function UI.Select(key)
   end
   local page = pages[key]
   page.stack = {}
+  -- at the house, Sell asks the live prices of its posts and his auctions
+  if key == "sell" and G.AHOpen() then G.FetchTiers() end
   if key == "deals" or key == "vendor" or key == "today" then
     G.Scan(function() if current == key then UI.Refresh() end end)
   end
@@ -1167,6 +1304,24 @@ local function Build()
   end, 12, 26)
   S.SetSelected(pages.deals.unproven, G.db.settings.showUnproven)
   pages.deals.extras = { pages.deals.unproven }
+  -- Sell: the bar of presses (each one action, the button stays where it is)
+  local sell = pages.sell
+  local function Press(fn)
+    return function()
+      fn()
+      G.Sell.Refresh()
+      UI.Refresh()
+    end
+  end
+  sell.bar = {
+    post = S.NewButton(sell, "Post", nil, nil, 320, Press(G.Sell.PostPress), 12, 30),
+    skip = S.NewButton(sell, "Skip", nil, nil, 70, Press(G.Sell.Skip), 12, 30),
+    repost = S.NewButton(sell, "Repost", nil, nil, 250, Press(G.Sell.RepostPress), 12, 30),
+    collect = S.NewButton(sell, "Collect", nil, nil, 200, Press(G.Sell.MailPress), 12, 30),
+    vendor = S.NewButton(sell, "Sell", nil, nil, 200, Press(G.Sell.VendorPress), 12, 30),
+  }
+  sell.bar.all = { sell.bar.post, sell.bar.skip, sell.bar.repost, sell.bar.collect, sell.bar.vendor }
+  for _, b in ipairs(sell.bar.all) do b:Hide() end
 
   window.version = S.Text(window, "", nil, nil, 120, 10, S.DIM)
   window.version:SetPoint("BOTTOMLEFT", inset.left + 6, 4)
