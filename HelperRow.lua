@@ -1,16 +1,15 @@
 -- Ten Minute Goblin: the goblin row, a row of pixels WoW Helper reads (its docs/GOBLIN.md).
 -- What happens in game now, for the helper's notice card: a vendor worth a visit seen, a
--- merchant opened, the AH, a live sell or flip, a call done, and combat / instance / dead so the
--- helper stays quiet. Five rows inward of Gamepad Companion's strip, the same cell size, a green
--- marker, then 23 data cells (69 bits), drawn only once WoW Helper says it reads it
--- (WowHelperData.goblinRow == 1) and the strip is on. Self-contained: nothing else in the addon
--- knows this file. Pure parts (Encode, Decode, Crc8, CallIndex) are tested with lua5.1.
+-- merchant opened, the AH, a live sell or flip, and combat / instance / dead so the helper
+-- stays quiet (event 6, a call done, is in the contract but not sent: it never reached the
+-- line). Nothing is drawn here: Gamepad Companion's compact strip (its HelperLink.lua) carries
+-- these fields in its one line, while its link is on and WoW Helper says it reads the row
+-- (WowHelperData.goblinRow == 1). It reads them with R.Fields() and sets R.Changed (called after
+-- every change here, so it redraws). Self-contained: nothing else in the addon knows this file.
 --
--- One line, never two: Gamepad Companion's compact strip (its HelperLink.lua) can carry this
--- row's fields in its own line. It reads them with R.Fields(), sets R.Changed (called after every
--- change here, so it redraws) and R.Carried (true only while its compact line carries them and
--- WoW Helper reads them there). Only then is this row not drawn; without Gamepad Companion, or
--- with its rows stacked, everything here is as before.
+-- The row's own coder (a green marker, then 23 data cells, 69 bits) stays the fields' reference:
+-- the line carries bits 0-59 exactly as it puts them. Pure parts (Encode, Decode, Crc8,
+-- CallIndex) are tested with lua5.1, and Gamepad Companion's tests check its line against them.
 --
 -- | bits  | field                                                                   |
 -- | 0-3   | seq: +1 per event                                                       |
@@ -32,7 +31,6 @@ R.CELLS = 24
 R.MARKER = { 0, 1, 0 }
 R.EVENT = { vendor = 1, merchant = 2, ah = 3, sellnow = 4, flip = 5, done = 6, state = 7 }
 R.ADVICE_KEYS = { "sell", "hold", "buy", "vendor", "craft", "farm", "learn" }
-R.CELL_DEFAULT = 4
 -- a vendor seen is said once a session (the helper never repeats a notice)
 R.VENDOR_AGAIN = 10 * 365 * 86400
 -- a row event is a worth-it moment: a gain this big (rules.bigDeal), or his own tier-1 post
@@ -193,102 +191,32 @@ end
 if not CreateFrame then return end
 
 local state = { seq = 0, event = 0, mode = 1, index = 0, id = 0, value = 0 }
-local frame, textures, events
+local events
 local seenVendor = {}      -- npcID -> GetTime() when last said
 local liveSaid = {}        -- itemID .. act -> GetTime(), this AH visit
 local clearAt
 
 local function Now() return GetTime and GetTime() or 0 end
 
--- WoW Helper reads this row, the strip is on, and Gamepad Companion's compact line is not
--- carrying the fields itself (R.Carried, set by it; nil without it).
-local function On()
-  local link = GamepadCompanionHapticsDB and GamepadCompanionHapticsDB.link
-  if not (R.HelperReads(WowHelperData) and type(link) == "table" and link.on == true) then return false end
-  return not (type(R.Carried) == "function" and R.Carried())
-end
-
 -- The row's fields now, for Gamepad Companion's compact line (nil: WoW Helper does not read
--- the goblin row). The same table the row is drawn from; read, never kept or changed.
+-- the goblin row). The same table every change is made in; read, never kept or changed.
 function R.Fields()
   if not R.HelperReads(WowHelperData) then return nil end
   state.mode = G.Mode and G.Mode() or 1
   return state
 end
 
--- One physical pixel in the frame's units (as Gamepad Companion's strip: 768 / height).
-local function PixelUnit()
-  local h = GetPhysicalScreenSize and select(2, GetPhysicalScreenSize())
-  if not h or h <= 0 then h = 768 end
-  local scale = frame and frame.GetEffectiveScale and frame:GetEffectiveScale() or 1
-  if not scale or scale <= 0 then scale = 1 end
-  return (768 / h) / scale
-end
-
--- Gamepad Companion's cell size (its saved setting), else the default.
-local function CellSize()
-  local link = GamepadCompanionHapticsDB and GamepadCompanionHapticsDB.link
-  local s = type(link) == "table" and tonumber(link.cell) or nil
-  if not s or s < 1 or s > 16 then s = R.CELL_DEFAULT end
-  return floor(s)
-end
-
-local function Layout()
-  if not frame then return end
-  local unit = PixelUnit() * CellSize()
-  frame:ClearAllPoints()
-  -- five rows inward of the strip at the bottom-left corner
-  frame:SetPoint("BOTTOMLEFT", nil, "BOTTOMLEFT", 0, 5 * unit)
-  frame:SetSize(unit * R.CELLS, unit)
-  for i, tex in ipairs(textures) do
-    tex:ClearAllPoints()
-    tex:SetPoint("BOTTOMLEFT", frame, "BOTTOMLEFT", (i - 1) * unit, 0)
-    tex:SetSize(unit, unit)
-  end
-end
-
-local function Draw()
-  if not frame then return end
-  -- (Gamepad Companion's word: the fields changed, its line redraws next frame)
+-- A change: Gamepad Companion's word (R.Changed, set by it; nil without it), its line redraws
+-- next frame.
+local function Changed()
   if type(R.Changed) == "function" then R.Changed() end
-  if not On() then
-    frame:Hide()
-    return
-  end
-  state.mode = G.Mode and G.Mode() or 1
-  local cells = R.Encode(state)
-  for i, tex in ipairs(textures) do
-    local c = cells[i]
-    tex:SetColorTexture(c[1], c[2], c[3], 1)
-  end
-  frame:Show()
 end
 
--- Gamepad Companion calls it when its line starts or stops carrying the fields: the row at once.
-function R.Refresh() Draw() end
-
-local function Build()
-  if frame then return end
-  frame = CreateFrame("Frame", "TenMinuteGoblinHelperRow", nil)
-  frame:SetFrameStrata("TOOLTIP")
-  if frame.SetFrameLevel then frame:SetFrameLevel(10000) end
-  frame:SetScale(1)
-  if frame.SetIgnoreParentScale then frame:SetIgnoreParentScale(true) end
-  textures = {}
-  for i = 1, R.CELLS do
-    local tex = frame:CreateTexture(nil, "OVERLAY")
-    if tex.SetSnapToPixelGrid then tex:SetSnapToPixelGrid(false) end
-    if tex.SetTexelSnappingBias then tex:SetTexelSnappingBias(0) end
-    textures[i] = tex
-  end
-  Layout()
-end
-
--- An event: a new seq, drawn now; the event clears after 2 s (the helper takes it once).
+-- An event: a new seq, sent now; the event clears after 2 s (the helper takes it once).
 local function Send(event, id, value, index)
   state.seq = (state.seq + 1) % 16
   state.event, state.id, state.value, state.index = event, id or 0, value or 0, index or 0
-  Draw()
+  Changed()
   clearAt = Now() + 2
 end
 
@@ -371,59 +299,34 @@ local function LiveLook()
   end
 end
 
--- A call done: the item, its gain and its place in the data addon's advice.
-local function CallDone(callId)
-  local data = TenMinuteGoblinData
-  local advice = type(data) == "table" and data.advice or nil
-  local call = G.CurrentCalls and G.CurrentCalls()[callId] or nil
-  if call and not R.Worth(call, G.Rules and G.Rules() or nil) then return end
-  local id = call and tonumber(call.id) or 0
-  local gain = call and tonumber(call.gain) or 0
-  Send(R.EVENT.done, id, R.Silver(gain), R.CallIndex(advice, callId))
-end
-
-local function HookCalls()
-  local orig = G.SetCallState
-  if type(orig) ~= "function" or G.HelperRowHooked then return end
-  G.HelperRowHooked = true
-  G.SetCallState = function(callId, st, extra)
-    orig(callId, st, extra)
-    if st == "done" and On() then pcall(CallDone, callId) end
-  end
-end
-
 local handlers = {}
 function handlers.PLAYER_LOGIN()
-  Build()
-  HookCalls()
   Flags()
-  Draw()
+  Changed()
 end
-function handlers.PLAYER_ENTERING_WORLD() Flags(); Draw() end
-function handlers.ZONE_CHANGED_NEW_AREA() Flags(); Draw() end
-function handlers.PLAYER_REGEN_DISABLED() state.combat = true; Draw() end
-function handlers.PLAYER_REGEN_ENABLED() state.combat = false; Draw() end
-function handlers.PLAYER_DEAD() state.dead = true; Draw() end
-function handlers.PLAYER_ALIVE() Flags(); Draw() end
-function handlers.PLAYER_UNGHOST() Flags(); Draw() end
-function handlers.PLAYER_UPDATE_RESTING() Flags(); Draw() end
+function handlers.PLAYER_ENTERING_WORLD() Flags(); Changed() end
+function handlers.ZONE_CHANGED_NEW_AREA() Flags(); Changed() end
+function handlers.PLAYER_REGEN_DISABLED() state.combat = true; Changed() end
+function handlers.PLAYER_REGEN_ENABLED() state.combat = false; Changed() end
+function handlers.PLAYER_DEAD() state.dead = true; Changed() end
+function handlers.PLAYER_ALIVE() Flags(); Changed() end
+function handlers.PLAYER_UNGHOST() Flags(); Changed() end
+function handlers.PLAYER_UPDATE_RESTING() Flags(); Changed() end
 function handlers.MERCHANT_SHOW()
   state.merchant = true
-  Draw()
+  Changed()
   C_Timer.After(0.8, MerchantOpened)   -- (the addon captures the merchant's goods at 0.3 s)
 end
-function handlers.MERCHANT_CLOSED() state.merchant = false; Draw() end
+function handlers.MERCHANT_CLOSED() state.merchant = false; Changed() end
 function handlers.AUCTION_HOUSE_SHOW()
   state.ah = true
-  Draw()
+  Changed()
   C_Timer.After(1.5, AhOpened)
 end
-function handlers.AUCTION_HOUSE_CLOSED() state.ah = false; Draw() end
+function handlers.AUCTION_HOUSE_CLOSED() state.ah = false; Changed() end
 function handlers.NAME_PLATE_UNIT_ADDED(unit) VendorSeen(unit) end
 function handlers.PLAYER_TARGET_CHANGED() VendorSeen("target") end
 function handlers.UPDATE_MOUSEOVER_UNIT() VendorSeen("mouseover") end
-function handlers.UI_SCALE_CHANGED() Layout(); Draw() end
-function handlers.DISPLAY_SIZE_CHANGED() Layout(); Draw() end
 
 events = CreateFrame("Frame")
 for name in pairs(handlers) do pcall(events.RegisterEvent, events, name) end
@@ -432,17 +335,15 @@ events:SetScript("OnEvent", function(_, name, ...)
   if h then h(...) end
 end)
 
--- Every 2 s: the event clears after its time; on/off follows the helper's word and the strip;
--- every 15 s while the AH is open, a look at the live calls.
+-- Every 2 s: the event clears after its time; every 15 s while the AH is open, a look at the live
+-- calls.
 local ticks = 0
 C_Timer.NewTicker(2, function()
   ticks = ticks + 1
   if clearAt and Now() >= clearAt then
     clearAt = nil
     state.event, state.id, state.value, state.index = 0, 0, 0, 0
-    Draw()
-  elseif frame and (frame:IsShown() ~= On()) then
-    Draw()
+    Changed()
   end
   if state.ah and ticks % 7 == 0 then LiveLook() end
 end)

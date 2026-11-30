@@ -54,8 +54,8 @@ eq(R.HelperReads({ goblinRow = true }), true, "helper reads (true)")
 eq(R.HelperReads({ goblinRow = 2 }), false, "another version is not this row")
 eq(R.HelperReads({}), false, "no word")
 eq(R.HelperReads(nil), false, "no data addon")
--- the game part (R.Fields, R.Refresh, the frame) is not loaded under lua5.1; the carrier's
--- hooks (R.Changed, R.Carried) are nil until Gamepad Companion sets them
+-- the game part (R.Fields) is not loaded under lua5.1; Gamepad Companion's hook (R.Changed) is
+-- nil until it sets it; R.Carried is gone (the line always carries the row)
 eq(R.Fields, nil, "no game part here")
 eq(R.Changed, nil, "no carrier")
 eq(R.Carried, nil, "no carrier")
