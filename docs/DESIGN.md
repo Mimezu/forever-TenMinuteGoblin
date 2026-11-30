@@ -143,8 +143,9 @@ detour through other pages. Now the fewest presses win:
   last opened them). The presses are Sell's and Buy's own functions, called from Next's OnClick: one
   action a press, never a timer. The pad starts on Next while it can act, so A, A, A works the house.
 - **Rows act**: a buy row is Buy's check-then-buy (the same armed row as the Buy page), a post row posts
-  that item at the house, a craft row sends its batch's mats to Mastercraft, a vendor row sells at the
-  merchant, a hold row needs no press ("Hold Mithril Bar · sell ~14s by Thu").
+  that item at the house, a craft row sends its batch's mats to Mastercraft, a vendor row sells that
+  item's stacks at the merchant (0.16.0; the bar's Sell press sells the whole Vendor list), a hold row
+  needs no press ("Hold Mithril Bar · sell ~14s by Thu").
 - **Flips read as one line**: "Buy 10 Iron Bar ≤ 9s → sell ~14s by Fri · +40s". Bought, the call keeps
   its plan and shows as "Iron Bar ×10 · Holding · sell Fri" until its sell call arrives.
 - **Skipped flips**: the analyser follows every flip on paper (`advice.shadow`); Today shows "Skipped 4
@@ -180,6 +181,45 @@ listed, after its cut and a deposit taken high, still 15% over the buy and 50s o
 Crates and Writs were two tabs for one goal (Merchant's Favor, then reputation). One page now: the receipt
 road on top (the row to beat), the five cheapest crates per favor, the five cheapest writs per reputation, each
 section ending in a line that opens its whole list.
+
+## Fills: every order verified (0.16.0)
+
+A buy had a receipt since 0.13.0 (the gold and the units against the plan). A post had none: the Sell
+bar counted presses, and a post the house refused still read "Posted 1". Now a post is an order too.
+The press records what it planned (item, units, price, the client's exact deposit, the purse) and sends
+the one call; the house's word settles it: `AUCTION_HOUSE_AUCTION_CREATED` acknowledges the oldest post
+in flight (the receipt reads the purse half a second later: "Posted 20 · 31s", or "deposit 5s not 4s"
+in red), `AUCTION_HOUSE_SHOW_ERROR` or five seconds of silence refuse it ("Not posted": the item
+rejoins the queue, nothing is counted). Posts pressed while another is in flight are acknowledged the
+same way, but their deposit is left unread (two deposits on one purse delta cannot be told apart);
+the receipt then checks only the acknowledgement. The bar's "Post 2/6" counts the acknowledged posts
+and the ones in flight, so its numbers never jump back. Nothing blocks the next press: A, A, A still
+works the queue at his pace.
+
+Every receipt, buy or post, writes one row to `db.fills` (planned, paid, slip, ok; 200 rows, 30 days):
+the audit trail the analyser can read, and the one place that shows whether the plan told the truth
+(ok with slip 0 on every row). A post's expiry or cancel mail now also reaches the post call it was
+(`calls[id].expired / cancelled`, `back`), so a done post call that never sold is visible as such.
+
+## The press harness (0.16.0)
+
+`tests/fixtures/house.lua` is a stand-in house in plain lua5.1: bags, an inbox, a merchant and a
+`C_AuctionHouse` that log every protected call, around the real `Sell.lua`, `Buy.lua` and `Next.lua`
+(the Next press moved out of UI.lua for this). `test_sellflow`, `test_buyflow` and `test_nextflow`
+press the real functions and count: at the house two posts and a commodity buy take six presses (one
+waits on the house's quote) and four protected calls, never more than one a press; every refusal path
+(combat, the house shut, no tier, the floor, the deposit, a stack that is no commodity, bags full, a
+COD, the throttle) makes no call. The claims in docs/PAD.md ("A, A, A works the house") are now tests.
+
+## Frame parents (0.16.0)
+
+Every protected call already ran inside a press. The audit of parents found one addon button among
+Blizzard's children: the "Goblin" button on `AuctionHouseFrame`. An addon frame among a Blizzard
+frame's children is what the gamepad navigation reads, the taint path the merchant and mail buttons
+avoid by sitting on UIParent, placed by coordinates. The Goblin button now does the same (Sell.lua,
+beside the house, following it). What remains on Blizzard frames: the minimap button (on Minimap, a
+mouse-only HUD kept out of SmartNavigation) and the merchant badges (textures on the item buttons,
+no frames, no scripts).
 
 ## Left out, on purpose
 

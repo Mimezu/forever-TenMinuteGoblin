@@ -24,7 +24,7 @@ The contract is `PAD-NAV.md` (MimezuPad). One window is attached: **TenMinuteGob
 
 - **Briefing toast** (after login, one Open button): attaching it would take the pad at login. Left as it is.
 - **Call tracker**, **minimap button**, **helper row**: HUD, mouse only, already kept out of SmartNavigation.
-- **"Goblin" button on the AuctionHouseFrame**, and every Blizzard / Auctionator frame (AH, mail, vendor): never written, never focused, never clicked by us. Merchant badges stay as they are.
+- **"Goblin" button beside the house** (0.16.0: on UIParent like the merchant and mail buttons, never a child of AuctionHouseFrame), and every Blizzard / Auctionator frame (AH, mail, vendor): never written, never focused, never clicked by us. Merchant badges stay as they are.
 
 ## The auction house
 
@@ -38,3 +38,4 @@ The contract is `PAD-NAV.md` (MimezuPad). One window is attached: **TenMinuteGob
 - `padEdge` on each row and its small buttons (up / down through the whole list, scrolling it); `first` (the first row, or the L2 / R2 target); `onActive` (the version text); `padTip` on the window; `padX` on call rows; `padSkip` on labels, tabs, close, the scroll thumb.
 - The window is built on first open, not at load; it is attached then, before it shows.
 - Pure logic in `Logic.lua` (`L.PadStep`, `L.PadGroup`, `L.PadGroups`), tested in `tests/test_logic.lua`; `tests/test_pad.lua` runs `Pad.lua` on stand-in frames.
+- The Next press (`Next.lua`, `G.Next.Pick` / `G.Next.Press`) and the Sell and Buy presses run against a stand-in house in `tests/test_nextflow.lua`, `tests/test_sellflow.lua`, `tests/test_buyflow.lua`: presses and protected calls counted, so "A, A, A works the house" is a test, not a claim.

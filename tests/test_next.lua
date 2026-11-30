@@ -136,4 +136,55 @@ local row = { key = "r1", out = 900, signal = "Make", profit = 100, recipe = { n
 local kept = L.CraftCheck({ { act = "craft", id = 900, qty = 2 } }, { row })
 eq(kept[1].craft, row, "the row rides on the call")
 
+-- 0.16.0: fills (planned against paid) -----------------------------------------------------
+local fills = {}
+local f = L.FillRecord(fills, { kind = "buy", id = 3860, units = 12, planUnits = 12, planned = 10300, paid = 10300, ok = true, call = "buy:1" }, 1000)
+eq(#fills, 1, "one row"); eq(f.t, 1000, "stamped"); eq(f.slip, 0, "no slip")
+f = L.FillRecord(fills, { kind = "post", id = 2840, units = 20, planned = 40, paid = 55, ok = false }, 1001)
+eq(f.slip, 15, "15c more than planned")
+f = L.FillRecord(fills, { kind = "post", id = 2841, units = 0, planned = 60, ok = false }, 1002)
+eq(f.slip, nil, "nothing paid: no slip")
+eq(fills[1].kind, "buy", "oldest first")
+for i = 1, 5 do L.FillRecord(fills, { kind = "buy", id = i }, 2000 + i, 4) end
+eq(#fills, 4, "kept to four"); eq(fills[1].id, 2, "the oldest went")
+L.FillRecord(fills, { kind = "buy", id = 9 }, 2005 + 31 * L.DAY)
+eq(#fills, 1, "a month later only the new one stays")
+eq(L.FillRecord(nil, { kind = "buy" }, 1), nil, "no log, nothing")
+eq(L.FillRecord(fills, nil, 1), nil, "no fill, nothing")
+fills = { { t = 1, ok = true, slip = 0 }, { t = 2, ok = false, slip = 15 }, "junk", { t = 3, ok = true } }
+L.FillPrune(fills, 10, 10, 1)
+eq(#fills, 3, "junk pruned, the rows kept")
+local s = L.FillSummary(fills)
+eq(s.n, 3, "three fills"); eq(s.ok, 2, "two as planned"); eq(s.slip, 15, "15c slipped")
+eq(L.FillSummary(fills, 2).n, 2, "since t = 2")
+
+-- The post's receipt ----------------------------------------------------------------------------
+local text, ok = L.PostReceipt({ units = 20, price = 3100, deposit = 40 }, { created = true, deposit = 40 })
+eq(text, "Posted 20" .. "  \194\183  " .. "31s", "Posted 20 · 31s"); eq(ok, true, "as planned")
+text, ok = L.PostReceipt({ units = 20, price = 3100, deposit = 400 }, { created = true, deposit = 500 })
+eq(text, "Posted 20  \194\183  31s  \194\183  deposit 5s not 4s", "the deposit differs"); eq(ok, false, "not ok")
+text, ok = L.PostReceipt({ units = 20, price = 3100, deposit = 400 }, { created = true, deposit = 403 })
+eq(ok, true, "within 1%")
+text, ok = L.PostReceipt({ units = 20, price = 3100, deposit = 40 }, { created = true })
+eq(ok, true, "the deposit unread (posts overlapped): the acknowledgement is enough")
+text, ok = L.PostReceipt({ units = 20, price = 3100 }, { created = false })
+eq(text, "Not posted", "Not posted"); eq(ok, false, "not ok")
+eq((L.PostReceipt(nil, nil)), "Not posted", "nothing known: not posted")
+
+-- A post's end reaches its call -------------------------------------------------------------------
+local outcomes = {
+  ["sell:2840"] = { state = "done", id = 2840, qty = 20, done = 100 },
+  ["x1"] = { state = "done", id = 2840, qty = 20, done = 200, act = "post" },
+  ["buy:2840"] = { state = "done", id = 2840, qty = 20, done = 300, paid = 100 },
+  ["sell:7"] = { state = "done", id = 7, done = 50 },
+}
+local o = L.LinkPostEnd(outcomes, 2840, "expired", 1000, 20)
+eq(o, outcomes["x1"], "the newest done post call of the item (a buy never)"); eq(o.expired, 1000, "stamped"); eq(o.back, 20, "the units back")
+o = L.LinkPostEnd(outcomes, 2840, "cancelled", 1001)
+eq(o, outcomes["sell:2840"], "then the older one (an id the sell list made)"); eq(o.cancelled, 1001, "cancelled")
+eq(L.LinkPostEnd(outcomes, 2840, "expired", 1002), nil, "none left")
+outcomes["sell:7"].sold = 60
+eq(L.LinkPostEnd(outcomes, 7, "expired", 1003), nil, "a sold one never")
+eq(L.LinkPostEnd(nil, 7, "expired", 1), nil, "nil")
+
 if fails == 0 then print("ok") else print(fails .. " failures"); os.exit(1) end

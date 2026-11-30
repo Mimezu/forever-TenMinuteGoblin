@@ -3149,4 +3149,91 @@ function L.BlackwaterLine(rec, now, cut, maxAge)
     .. math.floor((1 - cut) * 100 + 0.5) .. "% \194\183 " .. age
 end
 
+---------------------------------------------------------------------------
+-- 0.16.0: fills. Every buy and post is an order: what the press planned
+-- against what the house did. The receipts are words for him; the fill log
+-- (db.fills) is the audit trail the analyser reads.
+---------------------------------------------------------------------------
+L.FILL_KEEP = 200      -- fills kept, newest last
+L.FILL_DAYS = 30       -- and no older than this
+L.POST_WAIT = 5        -- seconds a post waits for the house's acknowledgement
+
+-- The log kept to `keep` rows (the oldest go) and `days`.
+function L.FillPrune(fills, now, keep, days)
+  if type(fills) ~= "table" then return fills end
+  local cutoff = (now or 0) - (days or L.FILL_DAYS) * L.DAY
+  for i = #fills, 1, -1 do
+    if type(fills[i]) ~= "table" or (fills[i].t or 0) < cutoff then table.remove(fills, i) end
+  end
+  while #fills > (keep or L.FILL_KEEP) do table.remove(fills, 1) end
+  return fills
+end
+
+-- One fill appended: { kind = "buy" | "post", id, units, planUnits, planned,
+-- paid, ok, call, key, t }. slip = paid - planned (copper; a post's is its
+-- deposit). Prunes the log to `keep` rows and `days`. Returns the row.
+function L.FillRecord(fills, fill, now, keep, days)
+  if type(fills) ~= "table" or type(fill) ~= "table" then return nil end
+  local row = {}
+  for k, v in pairs(fill) do row[k] = v end
+  row.t = now
+  local planned, paid = tonumber(row.planned), tonumber(row.paid)
+  if planned and paid then row.slip = paid - planned end
+  table.insert(fills, row)
+  L.FillPrune(fills, now, keep, days)
+  return row
+end
+
+-- The fills since `fromTime`: how many, how many as planned, the slip summed.
+function L.FillSummary(fills, fromTime)
+  local s = { n = 0, ok = 0, slip = 0 }
+  for _, f in ipairs(fills or {}) do
+    if type(f) == "table" and (fromTime == nil or (f.t or 0) >= fromTime) then
+      s.n = s.n + 1
+      if f.ok then s.ok = s.ok + 1 end
+      s.slip = s.slip + (tonumber(f.slip) or 0)
+    end
+  end
+  return s
+end
+
+-- The post's receipt: the house's acknowledgement and the deposit the purse
+-- paid against the plan. expect = { units, price, deposit }, got = { created
+-- (the auction event came), deposit (the purse's drop) }. Returns text, ok:
+-- "Posted 20 · 31s", "Posted 20 · 31s · deposit 5s not 4s", "Not posted".
+function L.PostReceipt(expect, got)
+  local dot = "  \194\183  "
+  if not (got and got.created) then return "Not posted", false end
+  local units, price = tonumber(expect and expect.units) or 1, tonumber(expect and expect.price)
+  local text = "Posted " .. units .. (price and (dot .. L.RoundMoney(price)) or "")
+  local planned, paid = tonumber(expect and expect.deposit), tonumber(got.deposit)
+  local ok = true
+  if planned and paid and math.abs(paid - planned) > math.max(1, math.floor(planned * 0.01)) then
+    ok = false
+    text = text .. dot .. "deposit " .. L.RoundMoney(paid) .. " not " .. L.RoundMoney(planned)
+  end
+  return text, ok
+end
+
+-- A post's end reaches its call: the newest done post call of the item
+-- (act = "post", or an id the sell list made) not yet closed gets `state`
+-- ("expired" | "cancelled") stamped with the time and the units back.
+-- Returns the outcome or nil.
+function L.LinkPostEnd(outcomes, itemID, state, now, qty)
+  if type(outcomes) ~= "table" or type(itemID) ~= "number" then return nil end
+  local best, bestT
+  for callId, o in pairs(outcomes) do
+    if type(o) == "table" and o.state == "done" and o.id == itemID and o.sold == nil and o.expired == nil and o.cancelled == nil
+        and (o.act == "post" or (type(callId) == "string" and callId:match("^sell:") ~= nil)) then
+      local t = o.done or o.t or 0
+      if bestT == nil or t > bestT then best, bestT = o, t end
+    end
+  end
+  if best then
+    best[state] = now
+    if qty then best.back = qty end
+  end
+  return best
+end
+
 return L

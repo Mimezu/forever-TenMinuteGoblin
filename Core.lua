@@ -64,7 +64,8 @@ local function InitDB()
   db = TenMinuteGoblinDB
   db.version = 1
   db.mode = L.Mode(db.mode)
-  Ensure(db, "settings", "chars", "merchants", "visited", "calls", "money", "sales", "salesByName", "seen", "keep", "lots", "farm", "demand", "houses")
+  Ensure(db, "settings", "chars", "merchants", "visited", "calls", "money", "sales", "salesByName", "seen", "keep", "lots", "farm", "demand", "houses", "fills")
+  L.FillPrune(db.fills, Now())
   -- 0.15.0: live readings per house (his faction's, the neutral Blackwater house)
   Ensure(db.houses, "faction", "blackwater", "cuts")
   for _, kind in ipairs({ "faction", "blackwater" }) do
@@ -1336,12 +1337,16 @@ local function ConsumeMail(m)
         M.DepositLost(G.MoneyStore(), M.Day(now), post.dep)
         G.Changed("money")
       end
+      if itemID then G.LinkPostEnd(itemID, "expired", m.itemCount) end
       return true
     end
     local cancelledName = removedPattern and m.subject:match(removedPattern)
     if cancelledName then
       local itemID = m.itemID or ResolveName(cancelledName)
-      if itemID then M.CancelMailMatch(me.posts, itemID, now, m.itemCount) end
+      if itemID then
+        M.CancelMailMatch(me.posts, itemID, now, m.itemCount)
+        G.LinkPostEnd(itemID, "cancelled", m.itemCount)
+      end
       return true
     end
   end
@@ -2543,9 +2548,25 @@ function G.CheckPostCalls()
   for _, call in ipairs(mine) do
     local listed = call.id and (me.inventory.auctions[call.id] or (me.inventory.bwAuctions or {})[call.id])
     if call.act == "post" and call.done == nil and listed then
-      G.SetCallState(call.call, "done", { id = call.id, qty = listed.n })
+      G.SetCallState(call.call, "done", { id = call.id, qty = listed.n, act = "post" })
     end
   end
+end
+
+-- A post's end (its expiry or cancel mail) reaches the post call it was: the
+-- analyser sees a done post call that never sold.
+function G.LinkPostEnd(itemID, state, qty)
+  local o = L.LinkPostEnd(db.calls, itemID, state, Now(), qty)
+  if o then G.Changed("calls") end
+  return o
+end
+
+-- The fill log (0.16.0): every buy and post, planned against paid, for the
+-- analyser. fill = { kind, id, units, planUnits, planned, paid, ok, call, key }.
+function G.RecordFill(fill)
+  if type(fill) ~= "table" then return nil end
+  db.fills = db.fills or {}
+  return L.FillRecord(db.fills, fill, Now())
 end
 
 -- A sale by mail: the done sell call for the item, else the held buy, gets the money.
@@ -2831,14 +2852,6 @@ end
 -- The button on the auction house
 ---------------------------------------------------------------------------
 
-local ahButton
-local function AHButton()
-  if ahButton or not (AuctionHouseFrame and G.Skin) then return end
-  ahButton = G.Skin.NewButton(AuctionHouseFrame, "Goblin", nil, nil, 76, function() G.Toggle() end, 12, 22)
-  ahButton:SetPoint("TOPRIGHT", AuctionHouseFrame, "TOPRIGHT", -30, -1)
-  ahButton:SetFrameLevel((AuctionHouseFrame:GetFrameLevel() or 0) + 10)
-end
-
 ---------------------------------------------------------------------------
 -- Events
 ---------------------------------------------------------------------------
@@ -2959,7 +2972,6 @@ function handlers.AUCTION_HOUSE_THROTTLED_MESSAGE_DROPPED()
 end
 function handlers.AUCTION_HOUSE_SHOW()
   ctx.ah = true
-  AHButton()
   Safe(G.DetectHouse)
   P.Invalidate()
   G.tiers = {}

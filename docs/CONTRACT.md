@@ -118,13 +118,29 @@ TenMinuteGoblinDB = {
       -- placed), or the buyer invoice by mail (exact cost and units),
       from = buy callId, sold = t, soldQty,
       sellAt, sellBy, flip = true (a flip bought: its plan, kept at done; 0.15.0),
-      basis = copper (a craft call: the mats' cost of what he made, when known) },
+      basis = copper (a craft call: the mats' cost of what he made, when known),
+      act = "post" (a post call done since 0.16.0), expired = t | cancelled = t, back = units returned
+            -- (0.16.0: the post's end, from its expiry or cancel mail, reaches the newest done post
+            --  call of the item that never sold; older ids made by the sell list match by "sell:") },
   -- a craft call is done when he makes the item (0.13.0): the profession cast of its recipe
   -- (by recipe id, else the recipe's name), or the product arriving in the bags within 30 s of a
   -- profession cast while the call is open (never at the house, mailbox or a merchant); qty adds up.
   },
   -- Pass hides that call id for good (the analyser reissues a new id after its
   -- cooldown). Later hides it for the session. "Show again" deletes the outcome.
+
+  fills = {                         -- 0.16.0: every buy and post the addon's presses made, newest last,
+                                    -- 200 rows / 30 days; what the press planned against what the house did
+    { kind = "buy" | "post", t, id = itemID, call = callId | nil, key = "call" | "deal" | "flip" | "house" (buys),
+      units = bought / posted (0 when nothing happened), planUnits,
+      planned = the plan's copper (a buy: its cost; a post: the client's deposit),
+      paid = what the purse lost (nil when unread: posts in flight overlapped), slip = paid - planned,
+      price = the post's unit price, ok = true when the house did what the press planned },
+  },
+  -- A buy's row is written by its receipt (the gold and the units against the plan, 1-5 s after the
+  -- press); a post's when the house acknowledges it (AUCTION_HOUSE_AUCTION_CREATED, then 0.5 s for the
+  -- purse) or refuses it (AUCTION_HOUSE_SHOW_ERROR, or no word in 5 s: units 0, ok false, the item back in
+  -- the queue). ok with slip 0 on every row means the plan told the truth.
 
   money = {
     chars = { [charKey] = {         -- per character; the page sums them for "All"

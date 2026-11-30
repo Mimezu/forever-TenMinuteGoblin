@@ -241,6 +241,11 @@ local function Receipt(a)
   local text, ok = L.BuyReceipt(a.expect, { units = units, spent = spent })
   state.receipt = { text = (a.target.name or "?") .. DOT .. text, ok = ok, at = GetTime() }
   G.Print((a.target.name or "?") .. ": " .. text)
+  -- the fill, for the analyser: what the press planned against what the house did
+  if G.RecordFill then
+    G.RecordFill({ kind = "buy", id = a.target.id, units = units, planUnits = a.expect.units, planned = a.expect.cost, paid = spent,
+      ok = ok, key = a.target.kind, call = a.target.call and a.target.call.call or nil })
+  end
   if not ok and units <= 0 then a.got = math.max(0, a.got - (a.expect.units or 0)); a.spent = math.max(0, a.spent - (a.expect.cost or 0)) end
   -- more to buy on this row (item auctions): ready for the next press
   if state.armed == a then

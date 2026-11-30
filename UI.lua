@@ -432,7 +432,7 @@ local function CallAction(call)
     end
   end
   if act == "vendor" and G.Sell.MerchantOpen() then
-    return function() G.Sell.VendorPress(); G.Sell.Refresh(); UI.Refresh() end
+    return function() G.Sell.VendorPress(call.id); G.Sell.Refresh(); UI.Refresh() end
   end
   return function() if G.DoCall(call) == "ah" then G.Print("Open the auction house") end end
 end
@@ -676,91 +676,15 @@ end
 
 ---------------------------------------------------------------------------
 -- Next: one press on top of Today that does the top call he can carry out
--- where he stands (L.NextPick): the Sell queue's post, Buy's press-twice,
--- Collect at the mailbox, Sell at a merchant; away, the nearest errand
--- (its press pins it). The presses are Sell's and Buy's own, called from
--- this button's OnClick (a hardware event), one action a press.
+-- where he stands (Next.lua, L.NextPick); the presses are Sell's and Buy's
+-- own, called from this button's OnClick (a hardware event), one action a press.
 ---------------------------------------------------------------------------
 
--- The errands worth a walk: the house (open posts and buys), the mailbox
--- (sales heard), a seller to visit, a merchant (vendor stacks).
-local function Errands(plan, mine)
-  mine = mine or G.Calls()
-  local list = {}
-  local n = 0
-  for _, call in ipairs(mine) do
-    local act = call.act or L.ADVICE_ACTS[call.key]
-    if call.done == nil and not call.quiet and (act == "post" or act == "buy") then n = n + 1 end
-  end
-  if n > 0 then
-    local w = G.HouseWhere("faction")
-    table.insert(list, { kind = "ah", n = n, point = w, name = "Auction house" })
-  end
-  local heard = G.Sell.Heard()
-  if heard > 0 then table.insert(list, { kind = "mail", n = heard, point = G.db.houses.mailWhere, name = "Mailbox" }) end
-  for _, g in ipairs(L.VisitGroups(mine, G.db.merchants, G.me.zone, G.ZoneName)) do
-    if g.map and g.x and g.y then
-      table.insert(list, { kind = "visit", name = g.name, point = { map = g.map, x = g.x, y = g.y } })
-      break
-    end
-  end
-  local vendor = plan and #plan.vendor or 0
-  if vendor > 0 then table.insert(list, { kind = "vendor", n = vendor, name = "Vendor" }) end
-  return list
-end
-
--- The pick for the button now: { kind, label, ready, ctx, errand }.
--- (plan, mine: the Sell plan and his calls when the caller has them)
-function UI.NextPick(plan, mine)
-  local SL, B = G.Sell, G.Buy
-  local ah = G.AHOpen()
-  local ctx = { combat = InCombatLockdown and InCombatLockdown() and true or false, ah = ah,
-    mail = SL.MailOpen() and MailFrame ~= nil and MailFrame:IsShown(), merchant = SL.MerchantOpen() }
-  plan = plan or SL.Plan()
-  if ah then
-    local head = SL.Queue(plan)[1]
-    if head then
-      ctx.post = { id = head.id, name = head.name, qty = head.postQty, price = head.price, priced = G.FreshTier(head.id) ~= nil and not head.est }
-    end
-    local reposts = SL.Reposts(plan)
-    if reposts[1] then ctx.repost = { name = G.ItemName(reposts[1].item), qty = reposts[1].qty } end
-    local targets = B.Targets(false)
-    local armed = B.state.armed
-    local target = (armed and armed.target) or B.First(targets)
-    if target then
-      ctx.buy = { target = target, name = target.name, qty = target.qty, max = target.max }
-      if armed then ctx.buy.armed, ctx.buy.ready = B.Label(targets) end
-    end
-  end
-  if ctx.mail then
-    local label, ready = SL.MailLabel()
-    if label then ctx.collect = { label = label, ready = ready } end
-  end
-  if ctx.merchant then
-    local label = SL.VendorLabel(plan)
-    if label then ctx.vendor = { label = label } end
-  end
-  ctx.errands = Errands(plan, mine)
-  ctx.here = G.HerePoint()
-  local pick = L.NextPick(ctx)
-  pick.ctx = ctx
-  return pick
-end
-
--- The press: the pick again (the state may have moved), then its one action.
+-- The pick and the press live in Next.lua (G.Next), so the press harness
+-- can drive them; the button's OnClick is the press.
+function UI.NextPick(plan, mine) return G.Next.Pick(plan, mine) end
 function UI.NextPress()
-  local pick = UI.NextPick()
-  if not pick.ready then return end
-  local SL, kind = G.Sell, pick.kind
-  if kind == "post" then SL.PostPress(pick.ctx.post and pick.ctx.post.id)
-  elseif kind == "buy" then G.Buy.Press(pick.ctx.buy and pick.ctx.buy.target)
-  elseif kind == "repost" then SL.RepostPress()
-  elseif kind == "collect" then SL.MailPress()
-  elseif kind == "vendor" then SL.VendorPress()
-  elseif kind == "go" and pick.errand and pick.errand.point then
-    G.Waypoint(pick.errand.point, pick.errand.name)
-  end
-  SL.Refresh()
+  G.Next.Press()
   UI.Refresh()
 end
 
@@ -988,12 +912,14 @@ local function SellBar(page, plan)
   local label, ready
   if fighting then label, ready = "In combat", false
   elseif not ah then label, ready = "Open the AH", false
-  elseif #queue == 0 then label, ready = st.posted > 0 and ("Posted " .. st.posted) or "Nothing to post", false
+  elseif #queue == 0 then label, ready = SL.PostedCount() > 0 and ("Posted " .. SL.PostedCount()) or "Nothing to post", false
   elseif SL.note == "Wait" then label, ready = "Wait", true
   else
     local head = queue[1]
     local priced = G.FreshTier(head.id) and not head.est
-    label = "Post " .. (st.posted + 1) .. "/" .. (st.posted + #queue) .. "  \194\183  " .. SL.Lot(head.name, head.postQty)
+    -- (posts the house acknowledged, and the ones in flight)
+    local posted = SL.PostedCount()
+    label = "Post " .. (posted + 1) .. "/" .. (posted + #queue) .. "  \194\183  " .. SL.Lot(head.name, head.postQty)
       .. "  \194\183  " .. (priced and L.RoundMoney(head.price) or "\226\128\166")
     ready = true
   end
@@ -1065,8 +991,10 @@ function UI.SellView(page)
   local mail = MailModel()
   if mail then table.insert(rows, mail) end
   SellBar(page, plan)
+  local receipt = G.Sell.state.receipt
+  local note = receipt and ((receipt.ok and "" or "|cffff7060") .. receipt.text .. (receipt.ok and "" or "|r")) or nil
   local empty, action = ScanEmpty("Nothing to sell")
-  return { title = "Sell", rows = rows, right = P.SourceText(), empty = empty, action = action,
+  return { title = "Sell", rows = rows, right = P.SourceText(), note = note, empty = empty, action = action,
     rebuild = function() return UI.SellView(page) end }
 end
 

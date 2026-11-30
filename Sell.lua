@@ -18,7 +18,9 @@ local function Now() return time() end
 -- posted (out of the queue until the bags say so), auctions cancelled and the
 -- items to repost when they come back.
 local state = { posted = 0, skip = {}, justPosted = {}, cancelled = {}, noCancel = {}, reposts = {}, reposted = 0,
-  heard = {}, merchant = false, mail = false }
+  heard = {}, merchant = false, mail = false,
+  pending = {},    -- posts sent, waiting for the house: { id, name, qty, price, deposit, gold, at, created, overlap }
+  receipt = nil }  -- the last post's receipt: { text, ok, at }
 Sell.state = state
 
 ---------------------------------------------------------------------------
@@ -311,15 +313,72 @@ function Sell.PostPress(itemID)
     Sell.note = "Deposit"
     return
   end
+  -- the order, before the call: the house's acknowledgement settles it (Sell.Posted).
+  -- Orders still in flight overlap this one: their deposit can no longer be read off the purse.
+  for _, p in ipairs(state.pending) do p.overlap = true end
+  local order = { id = head.id, name = head.name, qty = qty, price = head.price, deposit = deposit, call = head.call,
+    gold = tonumber(Plain(GetMoney())) or 0, at = GetTime() }
+  table.insert(state.pending, order)
   if commodity then
     C_AuctionHouse.PostCommodity(location, head.dur, qty, head.price)
   else
     C_AuctionHouse.PostItem(location, head.dur, 1, nil, head.price)
   end
-  state.posted = state.posted + 1
   state.justPosted[head.id] = GetTime()
   state.reposts[head.id] = nil
+  -- no word from the house in time: not posted
+  C_Timer.After(L.POST_WAIT, function() Sell.PostSettle(order, false) end)
 end
+
+local function Unsettled(created)
+  for _, p in ipairs(state.pending) do
+    if (p.created == true) == created then return p end
+  end
+  return nil
+end
+
+-- The post's receipt: the house acknowledged it (AUCTION_HOUSE_AUCTION_CREATED)
+-- or not (an error, or nothing in L.POST_WAIT seconds). Counts the post only
+-- then; a refused post rejoins the queue. One fill row either way. The deposit
+-- paid is read off the purse only when no other post was in flight meanwhile.
+function Sell.PostSettle(p, created)
+  local at
+  for i, q in ipairs(state.pending) do if q == p then at = i end end
+  if not at then return end
+  table.remove(state.pending, at)
+  local paid = (created and not p.overlap) and (p.gold - (tonumber(Plain(GetMoney())) or p.gold)) or nil
+  local text, ok = L.PostReceipt({ units = p.qty, price = p.price, deposit = p.deposit }, { created = created, deposit = paid })
+  state.receipt = { text = (p.name or "?") .. "  \194\183  " .. text, ok = ok, at = GetTime() }
+  if created then
+    state.posted = state.posted + 1
+  else
+    state.justPosted[p.id] = nil
+  end
+  if G.RecordFill then
+    G.RecordFill({ kind = "post", id = p.id, units = created and p.qty or 0, planUnits = p.qty, price = p.price,
+      planned = p.deposit, paid = paid, ok = ok, call = p.call and p.call.call or nil })
+  end
+  if not created then G.Print((p.name or "?") .. ": " .. text) end
+  if G.UI and G.UI.Refresh then G.UI.Refresh() end
+end
+
+-- The house acknowledged a post (the oldest in flight): the purse moves a
+-- moment around the event, so the receipt reads it half a second later.
+function Sell.Posted()
+  local p = Unsettled(false)
+  if not p then return end
+  p.created = true
+  C_Timer.After(0.5, function() Sell.PostSettle(p, true) end)
+end
+
+-- The house refused one (AUCTION_HOUSE_SHOW_ERROR while a post is in flight).
+function Sell.PostFailed()
+  local p = Unsettled(false)
+  if p then Sell.PostSettle(p, false) end
+end
+
+-- Posts this visit, the ones in flight counted (the bar's "Post 2/6").
+function Sell.PostedCount() return state.posted + #state.pending end
 
 function Sell.Skip()
   local head = Sell.Queue(Sell.Plan())[1]
@@ -354,10 +413,13 @@ end
 local function MerchantOpen() return state.merchant and MerchantFrame ~= nil and MerchantFrame:IsShown() end
 Sell.MerchantOpen = MerchantOpen
 
-function Sell.VendorPick(plan)
+-- (itemID: a row's own item, only that one; nil: the whole Vendor list)
+function Sell.VendorPick(plan, itemID)
   plan = plan or Sell.Plan()
   local sell = {}
-  for _, v in ipairs(plan.vendor) do sell[v.id] = true end
+  for _, v in ipairs(plan.vendor) do
+    if itemID == nil or v.id == itemID then sell[v.id] = true end
+  end
   local slots = Slots()
   for _, s in ipairs(slots) do
     s.value = (G.SellPrice(s.id) or 0) * s.count
@@ -369,9 +431,9 @@ function Sell.VendorPick(plan)
   return L.VendorBatch(slots, sell)
 end
 
-function Sell.VendorPress()
+function Sell.VendorPress(itemID)
   if Fighting() or not MerchantOpen() or not useItem then return end
-  local picked = Sell.VendorPick()
+  local picked = Sell.VendorPick(nil, type(itemID) == "number" and itemID or nil)
   for _, s in ipairs(picked) do
     -- (the merchant may close between two; a closed one would use the item)
     if not MerchantOpen() then break end
@@ -472,8 +534,8 @@ end
 ---------------------------------------------------------------------------
 -- Beside the merchant and the mailbox: one button each, on UIParent
 ---------------------------------------------------------------------------
-local function SideButton(onClick)
-  local b = S.NewButton(UIParent, "", nil, nil, 220, nil, 12, 30)
+local function SideButton(onClick, width)
+  local b = S.NewButton(UIParent, "", nil, nil, width or 220, nil, 12, 30)
   b:SetFrameStrata("HIGH")
   b:Hide()
   b:SetScript("OnClick", function()
@@ -494,9 +556,14 @@ local function Place(button, frame)
   return true
 end
 
-local vendorButton = SideButton(Sell.VendorPress)
+local vendorButton = SideButton(function() Sell.VendorPress() end)
 local mailButton = SideButton(Sell.MailPress)
-Sell.vendorButton, Sell.mailButton = vendorButton, mailButton
+-- the Goblin button beside the house (0.16.0: on UIParent, never a child of
+-- AuctionHouseFrame: an addon frame among Blizzard's children is what the
+-- gamepad navigation reads)
+local ahButton = SideButton(function() if G.Toggle then G.Toggle() end end, 90)
+ahButton.label:SetText("Goblin")
+Sell.vendorButton, Sell.mailButton, Sell.ahButton = vendorButton, mailButton, ahButton
 
 -- "Sell 5 · 32s" (stacks this press, their copper); nil with nothing to sell.
 function Sell.VendorLabel(plan)
@@ -517,6 +584,11 @@ end
 
 function Sell.Refresh()
   if not G.db then return end
+  if G.AHOpen() and AuctionHouseFrame and AuctionHouseFrame:IsShown() and not Fighting() and Place(ahButton, AuctionHouseFrame) then
+    ahButton:Show()
+  else
+    ahButton:Hide()
+  end
   if MerchantOpen() and not Fighting() then
     local label = Sell.VendorLabel()
     if label and Place(vendorButton, MerchantFrame) then
@@ -552,15 +624,19 @@ watch:SetScript("OnUpdate", function(self, elapsed)
   since = 0
   if vendorButton:IsShown() and not (MerchantFrame and MerchantFrame:IsShown()) then vendorButton:Hide() end
   if mailButton:IsShown() and not (MailFrame and MailFrame:IsShown()) then mailButton:Hide() end
+  if ahButton:IsShown() and not G.AHOpen() then ahButton:Hide() end
   if vendorButton:IsShown() then Place(vendorButton, MerchantFrame) end
   if mailButton:IsShown() then Place(mailButton, MailFrame) end
-  if not (vendorButton:IsShown() or mailButton:IsShown()) then self:Hide() end
+  if ahButton:IsShown() then Place(ahButton, AuctionHouseFrame)
+  -- (the house's frame had no place yet when it opened: try again)
+  elseif G.AHOpen() and not Fighting() and Place(ahButton, AuctionHouseFrame) then ahButton:Show() end
+  if not (vendorButton:IsShown() or mailButton:IsShown() or ahButton:IsShown() or G.AHOpen()) then self:Hide() end
 end)
 
 local function Soon()
   C_Timer.After(0.3, function()
     Sell.Refresh()
-    if vendorButton:IsShown() or mailButton:IsShown() then watch:Show() end
+    if vendorButton:IsShown() or mailButton:IsShown() or ahButton:IsShown() or G.AHOpen() then watch:Show() end
   end)
 end
 
@@ -572,11 +648,17 @@ function handlers.MAIL_SHOW() state.mail = true; state.heard = {}; Soon() end
 function handlers.MAIL_CLOSED() state.mail = false; mailButton:Hide() end
 function handlers.MAIL_INBOX_UPDATE() if state.mail then Soon() end end
 function handlers.BAG_UPDATE_DELAYED() if state.merchant or state.mail then Soon() end end
-function handlers.PLAYER_REGEN_DISABLED() vendorButton:Hide(); mailButton:Hide() end
-function handlers.PLAYER_REGEN_ENABLED() if state.merchant or state.mail then Soon() end end
+function handlers.PLAYER_REGEN_DISABLED() vendorButton:Hide(); mailButton:Hide(); ahButton:Hide() end
+function handlers.PLAYER_REGEN_ENABLED() if state.merchant or state.mail or G.AHOpen() then Soon() end end
 function handlers.AUCTION_HOUSE_SHOW()
   state.posted, state.reposted, state.skip, state.noCancel, state.cancelled = 0, 0, {}, {}, {}
+  state.pending, state.receipt = {}, nil
+  Soon()
 end
+function handlers.AUCTION_HOUSE_CLOSED() state.pending = {}; ahButton:Hide() end
+-- the house's word on a post in flight: created, or an error
+function handlers.AUCTION_HOUSE_AUCTION_CREATED() Sell.Posted() end
+function handlers.AUCTION_HOUSE_SHOW_ERROR() Sell.PostFailed() end
 events:SetScript("OnEvent", function(_, event, ...)
   local handler = handlers[event]
   if handler then Safe(handler, ...) end

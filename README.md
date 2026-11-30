@@ -14,7 +14,8 @@ Gold for a player with little auction-house time. Claude makes the calls, you ca
 - **Sell**: your stuff: Post (price each, gain), Undercut, Vendor, Hold, Mail. One press, one action:
   **Post 2/6 · Mithril Bar ×20 · 31s** (Skip), **Repost** (cancels one undercut auction; back in the
   queue), **Collect** at the mailbox, **Sell** at a merchant. Price: the live lowest (your own matched),
-  never under 60% of usual, the vendor or the analyser's floor: Hold.
+  never under 60% of usual, the vendor or the analyser's floor: Hold. A post counts once the house
+  says so; the receipt checks the deposit ("Posted 20 · 31s", "Not posted").
 - **Buy**: calls, deals, auctions under the vendor price, vendors worth a trip; a trust word per row
   (Sure, Likely; "?" only under Show all). Press once: live check, **Buy 12 · ≤9s · +1g 40s**.
   Again within 15 s: buy (a commodity: Buy, then Pay). Never over the max, a quarter of your gold
@@ -52,8 +53,9 @@ Mode slider on Today: **Adventure** (on your path), **Detours**, **Goblin** (eve
 Prices come from Auctionator (always), the hourly `TenMinuteGoblinData` addon when fresher,
 and TSM when present. The ages show as "Calls 3h · Prices 1h". No scan: "Scan first".
 
-The addon records what you hold, sell, post and spend, for the analyser.
-Fields: [docs/CONTRACT.md](docs/CONTRACT.md). Reasoning: [docs/DESIGN.md](docs/DESIGN.md).
+The addon records what you hold, sell, post and spend, for the analyser; every buy and post is a
+fill (planned against paid). Fields: [docs/CONTRACT.md](docs/CONTRACT.md). Reasoning:
+[docs/DESIGN.md](docs/DESIGN.md). The 0.16.0 pass: [docs/DEEPER-PASS.md](docs/DEEPER-PASS.md).
 
 Never automates: every buy, post, cancel, sale or mail take is one press of yours; it never crafts.
 Live prices come from every search at the house, yours or Auctionator's (the idea and getters
@@ -63,3 +65,5 @@ tables (Disenchant.lua, with its MIT notice), buy-below, the vendor floor, the p
 ## Tests
 
 Every file in `tests\`, from the addon folder: `lua5.1 tests\test_next.lua .` (and the rest).
+`test_sellflow`, `test_buyflow` and `test_nextflow` press the real Sell, Buy and Next code against a
+stand-in house (`tests\fixtures\house.lua`) and count presses and protected calls.
