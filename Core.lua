@@ -563,16 +563,36 @@ local function CommodityResults(itemID)
   return results, full, n
 end
 
+-- An item that never stacks (recipes, gear): the house groups identical
+-- auctions in one row, quantity = how many, buyoutAmount = one of them, and a
+-- PlaceBid buys one (Recipe: Mithril Head Trout 2026-11-30: a row of 3 at
+-- 24s85 read as 8s28 each, a false deal; each press paid 24s85 for one).
+local function SingleItem(itemID)
+  local stack = itemID and C_Item and C_Item.GetItemMaxStackSizeByID and tonumber(Plain(Safe(C_Item.GetItemMaxStackSizeByID, itemID)))
+  if not stack and itemID and GetItemInfo then stack = tonumber(Plain(select(8, Safe(GetItemInfo, itemID)))) end
+  return stack == 1
+end
+
 local function ItemResults(key)
   local results = {}
   local m = key and C_AuctionHouse.GetNumItemSearchResults and tonumber(Plain(Safe(C_AuctionHouse.GetNumItemSearchResults, key))) or 0
+  local single = type(key) == "table" and SingleItem(tonumber(Plain(key.itemID)))
   for i = 1, m do
     local r = Safe(C_AuctionHouse.GetItemSearchResultInfo, key, i)
     local buyout = type(r) == "table" and tonumber(Plain(r.buyoutAmount)) or nil
     if buyout and buyout > 0 then
       local qty = math.max(1, tonumber(Plain(r.quantity)) or 1)
-      table.insert(results, { unit = math.floor(buyout / qty), qty = qty, own = OwnUnits(r, qty),
-        auction = tonumber(Plain(r.auctionID)), buyout = buyout })
+      if single then
+        -- one listing per item at the row's price, his own first
+        local own = math.min(qty, OwnUnits(r, qty) or 0)
+        for k = 1, qty do
+          table.insert(results, { unit = buyout, qty = 1, own = k <= own and 1 or 0,
+            auction = tonumber(Plain(r.auctionID)), buyout = buyout })
+        end
+      else
+        table.insert(results, { unit = math.floor(buyout / qty), qty = qty, own = OwnUnits(r, qty),
+          auction = tonumber(Plain(r.auctionID)), buyout = buyout })
+      end
     end
   end
   local full = true
@@ -819,14 +839,18 @@ end
 local containerSlots = C_Container and C_Container.GetContainerNumSlots or GetContainerNumSlots
 local containerItem = C_Container and C_Container.GetContainerItemInfo
 
-local function ReadBags(first, last, map, greens)
+-- bound (optional): soulbound units per item. They stay in map (crafts use
+-- them) but never in greens, and the analyser never calls them to the AH.
+local function ReadBags(first, last, map, greens, bound)
   for bag = first, last do
     for slot = 1, (Safe(containerSlots, bag) or 0) do
       local info = containerItem and Safe(containerItem, bag, slot)
       if type(info) == "table" and info.itemID then
         local count = info.stackCount or 1
         map[info.itemID] = (map[info.itemID] or 0) + count
-        if greens and info.hyperlink then
+        local isBound = G.Plain(info.isBound) == true
+        if isBound and bound then bound[info.itemID] = (bound[info.itemID] or 0) + count end
+        if greens and info.hyperlink and not isBound then
           local keys = KeysFromLink(info.hyperlink)
           if keys and keys[1] and keys[1]:match("^gr:") then
             greens[keys[1]] = (greens[keys[1]] or 0) + count
@@ -840,10 +864,10 @@ end
 local bagTimer
 function G.SnapshotBags()
   bagTimer = nil
-  local bags, greens = {}, {}
-  ReadBags(0, NUM_BAG_SLOTS or 4, bags, greens)
+  local bags, greens, bound = {}, {}, {}
+  ReadBags(0, NUM_BAG_SLOTS or 4, bags, greens, bound)
   local before = me.inventory.bags or {}
-  me.inventory.bags, me.inventory.greens = bags, greens
+  me.inventory.bags, me.inventory.greens, me.inventory.bound = bags, greens, bound
   me.inventory.updated.bags = Now()
   G.bagReadAt = GetTime()
   if G.CraftBagGain then Safe(G.CraftBagGain, before, bags) end
@@ -2132,6 +2156,21 @@ function G.Calls()
     end
   end
   G.hiddenCrafts = (hiddenCrafts or 0) + (hiddenLive or 0)
+  -- never a post for soulbound units: a call stands for what is free to sell
+  local bound = me and me.inventory and me.inventory.bound or {}
+  if next(bound) then
+    local free = {}
+    for _, call in ipairs(mine) do
+      local b = call.act == "post" and call.done == nil and call.id and bound[call.id] or nil
+      if b then
+        local left = (me.inventory.bags[call.id] or 0) - b
+        if left <= 0 then call = nil; G.hiddenCrafts = G.hiddenCrafts + 1
+        elseif type(call.qty) == "number" and call.qty > left then call.qty = left end
+      end
+      if call then free[#free + 1] = call end
+    end
+    mine = free
+  end
   -- buy calls ask for what he still needs after the stock he can reach, and
   -- are priced by the live tiers when the house gave them
   local keptNeed = {}
@@ -2891,10 +2930,10 @@ end
 function handlers.PLAYER_LOGOUT()
   if not me then return end
   -- the containers may already be unloaded: an empty read keeps the last snapshot
-  local bags, greens = {}, {}
-  ReadBags(0, NUM_BAG_SLOTS or 4, bags, greens)
+  local bags, greens, bound = {}, {}, {}
+  ReadBags(0, NUM_BAG_SLOTS or 4, bags, greens, bound)
   if next(bags) then
-    me.inventory.bags, me.inventory.greens = bags, greens
+    me.inventory.bags, me.inventory.greens, me.inventory.bound = bags, greens, bound
     me.inventory.updated.bags = Now()
   end
   local gold = GetMoney()

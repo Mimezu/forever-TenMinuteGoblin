@@ -455,6 +455,8 @@ function L.LiveFlip(itemID, item, now, opts, rules)
   local level = tonumber(item.anchor or item.level or item.usual)
   if level and level > 0 and fc.target > level * (rules.flipMaxRise or 1.5) then return nil end
   if now > fc.target * (rules.buyBelow or 0.8) then return nil end
+  local vc = L.VendorCost(item, opts.vcost)
+  if vc and now >= vc then return nil end   -- a merchant sells it for less
   local stake = (type(opts.budget) == "number" and opts.budget > 0) and opts.budget * (rules.flipShare or 0.25) or nil
   if stake and now > stake then return nil end
   local qty = 1
@@ -529,6 +531,17 @@ function L.SpeedLevel(item)
   return item.sells
 end
 
+-- The least a merchant charges: the analyser's vcost (his captures and the
+-- vendor database), his own newest capture; nil when no merchant sells it.
+function L.VendorCost(item, captured)
+  local a = type(item) == "table" and tonumber(item.vcost) or nil
+  local b = tonumber(captured)
+  if a and a <= 0 then a = nil end
+  if b and b <= 0 then b = nil end
+  if a and b then return math.min(a, b) end
+  return a or b
+end
+
 function L.DealFilter(deals, opts, rules)
   opts = opts or {}
   rules = rules or L.Rules
@@ -562,6 +575,9 @@ function L.DealFilter(deals, opts, rules)
       deal.rawSells = deal.rawSells or deal.sells
     end
     if ok and type(opts.budget) == "number" and opts.budget > 0 and deal.now > opts.budget then ok = false end
+    -- a merchant sells it for less: never an AH deal (Recipe: Mithril Head Trout, 24s vs Shankys 22s)
+    local vc = L.VendorCost(item, opts.vcost and opts.vcost(deal.id) or nil)
+    if ok and vc and type(deal.now) == "number" and deal.now >= vc then ok = false; deal.merchant = vc end
     if ok and deal.sells == nil and not opts.showUnproven then ok = false end
     if ok and deal.sells == "slow" and not opts.showUnproven then
       ok = type(opts.budget) == "number" and opts.budget > 0 and deal.now <= opts.budget * 0.25

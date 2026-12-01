@@ -53,11 +53,17 @@ local function Value(itemID, call)
   return tonumber(call and call.sellAt) or (fc and fc.target) or P.Level(itemID) or P.Usual(tostring(itemID))
 end
 
+-- his own newest merchant capture (Core); nil in the test harness
+local function Merchant(id) return G.MerchantCost and G.MerchantCost(id) or nil end
+
 local function CallTarget(call, item)
   local rules = G.Rules()
   local max = tonumber(call.price)
   -- a live flip may pay up to its own rule: under the target x buyBelow
   if call.live and tonumber(call.sellAt) then max = math.max(max or 0, math.floor(call.sellAt * (rules.buyBelow or 0.8))) end
+  -- never pay the AH what a merchant asks less for
+  local vc = L.VendorCost(item, Merchant(call.id))
+  if max and vc and max >= vc then max = vc - 1 end
   local trust, why = L.TrustWord(item)
   local where = call.where
   return { key = "call:" .. tostring(call.call), kind = "call", id = call.id, call = call,
@@ -69,6 +75,8 @@ end
 local function DealTarget(deal, item, budget)
   local trust, why = L.TrustWord(item)
   local max = L.DealMax(deal.usual, G.Rules(), budget)
+  local vc = L.VendorCost(item, Merchant(deal.id))
+  if max and vc and max >= vc then max = vc - 1 end   -- the press never pays over a merchant's price
   return { key = "deal:" .. tostring(deal.key or deal.id), kind = "deal", id = deal.id, deal = deal,
     name = deal.name or G.ItemName(deal.id), max = max, qty = deal.units,
     value = deal.usual, trust = trust, trustWhy = why, gain = deal.lot or deal.gain,
@@ -126,7 +134,7 @@ function Buy.Targets(showAll)
   end
   local deals, hidden = L.DealFilter(live, {
     budget = out.budget, showUnproven = showAll or G.db.settings.showUnproven, showAll = showAll, taken = taken,
-    item = function(id) return (P.DataItem(id)) end, nobuy = G.NoBuy,
+    item = function(id) return (P.DataItem(id)) end, nobuy = G.NoBuy, vcost = Merchant,
   }, G.Rules())
   out.hidden = out.hidden + hidden
   for _, deal in ipairs(deals) do

@@ -36,6 +36,15 @@ eq(#kept, 1, "Unproven does not show a ?")
 kept = L.DealFilter(deals, { item = item, showAll = true })
 eq(#kept, 2, "Show all does")
 
+-- A merchant sells it for less: never a deal (Recipe: Mithril Head Trout, 24s vs 22s)
+local function recipe(id) return { trust = "Sure", sells = "fast", speed = "fast", level = 6000, vcost = id == 3 and 2200 or nil } end
+local trout = { { id = 3, now = 2400, usual = 6000, units = 5, gain = 3300, score = 1 } }
+eq(#L.DealFilter(trout, { item = recipe }), 0, "over the analyser's merchant price")
+eq(trout[1].merchant, 2200, "and why")
+eq(#L.DealFilter({ { id = 4, now = 2400, usual = 6000, units = 5, gain = 3300, score = 1 } }, { item = recipe, vcost = function() return 2300 end }), 0, "over his own capture")
+eq(#L.DealFilter({ { id = 3, now = 2000, usual = 6000, units = 5, gain = 3700, score = 1 } }, { item = recipe }), 1, "under the merchant: a deal")
+eq(L.VendorCost({ vcost = 2200 }, 2100), 2100, "the lower of the two"); eq(L.VendorCost(nil, nil), nil, "no merchant")
+
 -- The cap -------------------------------------------------------------------
 eq(L.BuyCap(100000), 25000, "a quarter of his gold")
 eq(L.BuyCap(100000, 60000), 60000, "the call's own spend")
