@@ -2,7 +2,7 @@
 ## Title: Ten Minute Goblin
 ## Notes: Buy and sell in two presses, Craft with Level Up and a sell word on every item
 ## Author: Mimezu
-## Version: 0.16.1
+## Version: 0.16.2
 ## Dependencies: Auctionator
 ## OptionalDeps: TenMinuteGoblinData, TradeSkillMaster, ForeverNames
 ## SavedVariables: TenMinuteGoblinDB

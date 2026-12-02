@@ -178,13 +178,17 @@ local function NewRow(parent, index, skip)
     self.padSkip = (m.section and not m.onClick) or nil
     self.padX = calls and self.padDone or nil
     self.done:SetShown(calls); self.later:SetShown(calls); self.pass:SetShown(calls)
-    self.keep:SetShown(calls and m.keepable ~= nil)
+    -- a Sell-page row with no call still gets Keep, alone at the right
+    local keepOnly = not calls and m.call == nil and m.keepable ~= nil
+    self.keep:SetShown((calls or keepOnly) and m.keepable ~= nil)
+    self.keep:ClearAllPoints()
+    if keepOnly then self.keep:SetPoint("RIGHT", -8, 0) else self.keep:SetPoint("RIGHT", self.pass, "LEFT", -4, 0) end
     self.again:SetShown(m.again ~= nil)
     self.pin:SetShown(m.waypoint ~= nil and not calls)
     self.tick:SetShown(m.done == true and m.again == nil)
     self.chevron:SetShown(m.section == true and m.onClick ~= nil and m.b == nil)
-    if calls then
-      local shift = 8 + (m.keepable and 4 or 3) * SMALL_SIZE + 2 * 4 + 10 -- past the buttons
+    if calls or keepOnly then
+      local shift = keepOnly and (8 + SMALL_SIZE + 10) or (8 + (m.keepable and 4 or 3) * SMALL_SIZE + 2 * 4 + 10) -- past the buttons
       self.b:ClearAllPoints(); self.b:SetPoint("RIGHT", -shift, 4)
       self.bLabel:ClearAllPoints(); self.bLabel:SetPoint("RIGHT", -shift, -9)
       self.a:ClearAllPoints(); self.a:SetPoint("RIGHT", -(shift + 112), 4)
@@ -861,6 +865,7 @@ local function PostModel(r)
     word = r.word, wordColor = WORD_COLORS[r.word] or S.DIM,
     a = r.price and L.MoneyColor(r.price) or nil, aLabel = "Each",
     b = r.gain and L.RoundGain(r.gain) or nil, bLabel = "Gain", bColor = S.GREEN,
+    keepable = r.id and (r.word == "Post" or r.word == "Hold" or r.word == "Vendor") and not r.manual and r.id or nil,
     onClick = Open(r.name), tip = #tip > 0 and table.concat(tip, "\n") or nil,
   }
 end
@@ -881,6 +886,7 @@ local function VendorModel(v)
   return {
     icon = v.icon or ItemIcon(v.id), name = v.name, sub = v.qty .. " in bags" .. (v.why and ("  \194\183  " .. v.why) or ""),
     word = "Vendor", wordColor = WORD_COLORS.Vendor, b = L.MoneyColor(v.value), bLabel = "Vendor", onClick = Open(v.name),
+    keepable = v.id,
   }
 end
 
