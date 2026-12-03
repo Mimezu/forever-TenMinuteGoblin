@@ -1937,7 +1937,6 @@ function G.LedgerRows(profession)
   end
   return L.RankRecipes(rows)
 end
-G.CraftRows = G.LedgerRows
 
 -- Level Up: each of his professions below its cap, the cheapest next point
 -- (L.LevelUp): { profession, skill, max, best, all }, by name.

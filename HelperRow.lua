@@ -31,8 +31,6 @@ R.CELLS = 24
 R.MARKER = { 0, 1, 0 }
 R.EVENT = { vendor = 1, merchant = 2, ah = 3, sellnow = 4, flip = 5, done = 6, state = 7 }
 R.ADVICE_KEYS = { "sell", "hold", "buy", "vendor", "craft", "farm", "learn" }
--- a vendor seen is said once a session (the helper never repeats a notice)
-R.VENDOR_AGAIN = 10 * 365 * 86400
 -- a row event is a worth-it moment: a gain this big (rules.bigDeal), or his own tier-1 post
 R.BIG_DEAL = 15000
 R.SMALL = 5000              -- a craft or visit under this never wakes the helper
