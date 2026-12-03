@@ -207,8 +207,21 @@ M.PostRecord(ps, { id = 1, item = 3860, qty = 20, unit = 1400, t = t0 })
 local p1, closed = M.PostSale(ps, 3860, 5, t0 + 10, { got = 7000, net = 6650, unit = 1400 })
 eq(p1.soldQty, 5, "five sold"); eq(closed, false, "still open"); eq(p1.state, nil, "not closed"); eq(p1.got, 7000, "got summed")
 eq(M.PostRemaining(p1, 12), 8, "owned list shows 12 left: 8 sold"); eq(M.PostRemaining(p1, 15), 8, "a larger remainder never lowers it")
+-- the three the owned list saw: their mail still finds its room
+p1, closed = M.PostSale(ps, 3860, 3, t0 + 15, { got = 4200, net = 3990, unit = 1400 })
+eq(p1.soldQty, 8, "the owned list's three, now mailed"); eq(p1.mailSold, 8, "eight mailed"); eq(closed, false, "still open")
 p1, closed = M.PostSale(ps, 3860, 12, t0 + 20, { got = 16800, net = 15960, unit = 1400 })
-eq(p1.soldQty, 20, "all sold"); eq(closed, true, "closed"); eq(p1.state, "sold", "sold state"); eq(p1.net, 22610, "net summed")
+eq(p1.soldQty, 20, "all sold"); eq(closed, true, "closed"); eq(p1.state, "sold", "sold state"); eq(p1.net, 26600, "net summed: every mail")
+-- the basis (the lots' cost) is summed like the money
+local bs = {}
+M.PostRecord(bs, { id = 7, item = 2772, qty = 10, unit = 500, t = t0 })
+M.PostSale(bs, 2772, 4, t0 + 1, { got = 2000, net = 1900, unit = 500, basis = 400 })
+M.PostSale(bs, 2772, 6, t0 + 2, { got = 3000, net = 2850, unit = 500, basis = 600 })
+eq(bs[1].basis, 1000, "basis of both sales"); eq(bs[1].state, "sold", "sold")
+-- a post saved before mailSold: counted by its soldQty, as then
+local old = { { id = 8, item = 2840, qty = 10, soldQty = 6, unit = 100, t = t0 } }
+M.PostSale(old, 2840, 4, t0 + 3, { got = 400, net = 380, unit = 100 })
+eq(old[1].state, "sold", "an old post closes on its last four")
 eq(M.PostSale(ps, 3860, 1, t0), nil, "no open post left")
 eq(M.PostRemaining(nil, 1), 0, "remaining nil post")
 -- COD

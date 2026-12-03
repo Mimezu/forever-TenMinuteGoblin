@@ -77,8 +77,10 @@ TenMinuteGoblinDB = {
           state = nil | "gone" | "sold" | "expired" | "cancelled", e = ended, gone = t,
           -- gone: it left the owned list (AUCTION_CANCELED fires for sales and expiries too on
           -- this client); the sale / expiry mail resolves it. cancelled = C_AuctionHouse.CancelAuction.
-          soldQty = units sold so far (a commodity sells in parts: the post closes only when
-                    soldQty reaches qty; the owned list's quantity drop raises it too),
+          soldQty = units sold so far (a commodity sells in parts; the owned list's quantity
+                    drop raises it too), mailSold = units the sale mails paid for (the post
+                    closes when mailSold reaches qty; before 0.17, soldQty),
+          basis = the lots' cost of what sold (summed over the parts),
           got = gross copper, net = gross - the house's cut (summed over the parts), back = qty returned },
       },
       -- Sold / expired are read when the mail is consumed (CLOSE_INBOX_ITEM; the mail is read

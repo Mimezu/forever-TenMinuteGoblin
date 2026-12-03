@@ -258,6 +258,7 @@ function M.PostRecord(posts, post)
       if p.id == post.id then return p end
     end
   end
+  if post.mailSold == nil then post.mailSold = 0 end
   table.insert(posts, post)
   return post
 end
@@ -282,20 +283,25 @@ function M.PostMatch(posts, itemID, state, now, extra)
   return best
 end
 
--- A sale of `count` units of an item: the open post nearest the unit price
--- takes them (soldQty, got, net summed) and closes only when every unit is
--- gone. Returns the post and whether it closed.
+-- A post's room counts the units sale mails took (mailSold), not soldQty:
+-- the owned list raises soldQty first (M.PostRemaining) and those units'
+-- mails come later. (A post saved before mailSold: its soldQty, as counted then.)
+local function Room(p)
+  if p.mailSold == nil then p.mailSold = p.soldQty or 0 end
+  return (p.qty or 1) - p.mailSold
+end
+
 -- A sale of `count` units of an item: the post it fits (open or gone, with
--- units left, the unit price nearest the sale's) takes them; it closes when
--- every unit is gone and never over-fills: units beyond its quantity flow
--- to the next post, and the rest are dropped. Returns the first post and
--- whether it closed.
+-- units left, the unit price nearest the sale's) takes them (got, net, dep
+-- and basis summed by share); it closes when every unit is gone and never
+-- over-fills: units beyond its quantity flow to the next post, and the rest
+-- are dropped. Returns the first post and whether it closed.
 function M.PostSale(posts, itemID, count, now, extra)
   count = (type(count) == "number" and count > 0) and count or 1
   local unit = extra and extra.unit
   local candidates = {}
   for _, p in ipairs(posts or {}) do
-    if p.item == itemID and M.PostOpen(p) and ((p.qty or 1) - (p.soldQty or 0)) > 0 then
+    if p.item == itemID and M.PostOpen(p) and Room(p) > 0 then
       table.insert(candidates, p)
     end
   end
@@ -308,7 +314,7 @@ function M.PostSale(posts, itemID, count, now, extra)
   table.sort(candidates, function(a, b)
     local sameA, sameB = same(a) or false, same(b) or false
     if sameA ~= sameB then return sameA end
-    local fitA, fitB = ((a.qty or 1) - (a.soldQty or 0)) >= count, ((b.qty or 1) - (b.soldQty or 0)) >= count
+    local fitA, fitB = Room(a) >= count, Room(b) >= count
     if fitA ~= fitB then return fitA end
     if unit and a.unit and b.unit and a.unit ~= b.unit then return math.abs(a.unit - unit) < math.abs(b.unit - unit) end
     return (a.t or 0) < (b.t or 0)
@@ -316,16 +322,16 @@ function M.PostSale(posts, itemID, count, now, extra)
   local first, firstClosed, left = nil, false, count
   for _, p in ipairs(candidates) do
     if left <= 0 then break end
-    local room = (p.qty or 1) - (p.soldQty or 0)
-    local take = math.min(room, left)
+    local take = math.min(Room(p), left)
     local share = take / count
-    p.soldQty = (p.soldQty or 0) + take
+    p.mailSold = p.mailSold + take
+    p.soldQty = math.max(p.soldQty or 0, p.mailSold)
     for k, v in pairs(extra or {}) do
-      if k == "got" or k == "net" or k == "dep" then p[k] = (p[k] or 0) + math.floor(v * share + 0.5)
+      if k == "got" or k == "net" or k == "dep" or k == "basis" then p[k] = (p[k] or 0) + math.floor(v * share + 0.5)
       elseif k ~= "unit" then p[k] = v end
     end
     p.unit = p.unit or unit
-    local closed = p.soldQty >= (p.qty or 1)
+    local closed = p.mailSold >= (p.qty or 1)
     if closed then p.state, p.e = "sold", now end
     if not first then first, firstClosed = p, closed end
     left = left - take
