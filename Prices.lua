@@ -106,12 +106,40 @@ function P.History(key)
   return rows
 end
 
--- Cache of stats per key, dropped when prices change (P.Invalidate).
-local statsCache, statsDay = {}, nil
+-- Cache of stats per key. When prices change (P.Invalidate) an entry is
+-- checked, not dropped: a search writes a handful of items, and rebuilding
+-- all 30 000 cost ~0.7 s and 70 MB of garbage on every Auctionator update.
+-- The check sums what P.History reads (every day's high, low and quantity),
+-- so any write to the item's history recomputes it.
+local statsCache, statsSig, statsAt, statsDay = {}, {}, {}, nil
+local statsEpoch = 0
+local walk -- the whole-database walk (days seen per item count, newest day), until prices change
+
 function P.Invalidate()
-  statsCache = {}
+  statsEpoch = statsEpoch + 1
+  walk = nil
   P.scanDays = nil
   P.lastScan = nil
+end
+
+-- The item's history in five numbers (no garbage): days, then the sums of
+-- day numbers, highs, lows and quantities. -1 with no history.
+local function HistorySig(key)
+  local db = P.DB()
+  local entry = db and db[key]
+  if type(entry) ~= "table" or type(entry.h) ~= "table" then return -1, 0, 0, 0, 0 end
+  local l, a = type(entry.l) == "table" and entry.l or nil, type(entry.a) == "table" and entry.a or nil
+  local n, sd, sh, sl, sa = 0, 0, 0, 0, 0
+  for day, high in pairs(entry.h) do
+    n = n + 1
+    sd = sd + (tonumber(day) or 0)
+    if type(high) == "number" then sh = sh + high end
+    local low = l and l[day]
+    if type(low) == "number" then sl = sl + low end
+    local qty = a and a[day]
+    if type(qty) == "number" then sa = sa + qty end
+  end
+  return n, sd, sh, sl, sa
 end
 
 function P.Stats(key)
@@ -119,26 +147,34 @@ function P.Stats(key)
   if key == nil then return nil end
   local today = P.Day()
   if statsDay ~= today then
-    statsCache, statsDay = {}, today
+    statsCache, statsSig, statsAt, statsDay = {}, {}, {}, today
   end
   local cached = statsCache[key]
   if cached ~= nil then
-    return cached or nil
+    if statsAt[key] == statsEpoch then return cached or nil end
+    -- prices were written since: still good unless this item's history moved
+    local sig = statsSig[key]
+    local n, sd, sh, sl, sa = HistorySig(key)
+    if sig and sig[1] == n and sig[2] == sd and sig[3] == sh and sig[4] == sl and sig[5] == sa then
+      statsAt[key] = statsEpoch
+      return cached or nil
+    end
   end
   local stats = L.Stats(P.History(key), today)
   statsCache[key] = stats or false
+  statsSig[key] = { HistorySig(key) }
+  statsAt[key] = statsEpoch
   return stats
 end
 
--- Days inside the history window on which the auction house was really
--- scanned (at least 500 items seen): the window for "does it sell".
-P.SCAN_DAY_ITEMS = 500
-function P.ScanDays()
-  if P.scanDays then return P.scanDays end
+-- One walk over the database for P.ScanDays and P.LastScan (each walked it
+-- alone, ~75 ms apiece after every price update): items seen per day, the
+-- newest day. nil without a database.
+local function Walk()
+  if walk then return walk end
   local db = P.DB()
-  if not db then return 0 end
-  local today = P.Day()
-  local counts = {}
+  if not db then return nil end
+  local counts, newest = {}, nil
   for _, entry in pairs(db) do
     if type(entry) == "table" and type(entry.h) == "table" then
       for day in pairs(entry.h) do
@@ -146,8 +182,24 @@ function P.ScanDays()
       end
     end
   end
+  for day in pairs(counts) do
+    local d = tonumber(day)
+    if d and (newest == nil or d > newest) then newest = d end
+  end
+  walk = { counts = counts, newest = newest }
+  return walk
+end
+
+-- Days inside the history window on which the auction house was really
+-- scanned (at least 500 items seen): the window for "does it sell".
+P.SCAN_DAY_ITEMS = 500
+function P.ScanDays()
+  if P.scanDays then return P.scanDays end
+  local w = Walk()
+  if not w then return 0 end
+  local today = P.Day()
   local n = 0
-  for day, count in pairs(counts) do
+  for day, count in pairs(w.counts) do
     local d = tonumber(day)
     if d and count >= P.SCAN_DAY_ITEMS and d > today - 21 then
       n = n + 1
@@ -168,6 +220,7 @@ function P.Touch(t)
   t = t or P.env.time()
   P.liveAt = t
   P.lastScan = nil
+  walk = nil
   local db = P.DB()
   if not db then return 0 end
   local moved = 0
@@ -208,18 +261,8 @@ function P.LastScan()
   local saved = P.env.savedVars()
   local t = type(saved) == "table" and saved.TimeOfLastReplicateScan
   t = type(t) == "number" and t or nil
-  local db = P.DB()
-  local newest
-  if db then
-    for _, entry in pairs(db) do
-      if type(entry) == "table" and type(entry.h) == "table" then
-        for day in pairs(entry.h) do
-          local d = tonumber(day)
-          if d and (newest == nil or d > newest) then newest = d end
-        end
-      end
-    end
-  end
+  local w = Walk()
+  local newest = w and w.newest
   if newest then
     local midnight = newest * L.DAY + P.DayZero()
     if t == nil or midnight > t then t = midnight end

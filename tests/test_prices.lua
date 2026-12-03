@@ -218,4 +218,23 @@ eq(P.Price(3860).tiers[1].unit, 1300, "a fresh live tier rides along"); eq(P.Pri
 P.env.freshTiers = function() return nil end
 TenMinuteGoblinData = nil
 
+-- Stats survive a price update unless the item's own history moved
+P.Invalidate()
+local mithril, stale = P.Stats(3860), P.Stats(7966)
+P.Invalidate()
+eq(P.Stats(3860), mithril, "untouched history: the same stats")
+db["3860"].h["2518"] = 1500; db["3860"].a["2518"] = 300 -- a search today: a new high and quantity
+eq(P.Stats(3860), mithril, "no update yet: cached")
+P.Invalidate()
+local fresh = P.Stats(3860)
+eq(fresh ~= mithril, true, "a written high: recomputed"); eq(fresh.lastQty, 300, "the new quantity read")
+eq(P.Stats(7966), stale, "the other item kept")
+db["7966"].l["2515"] = 1400; P.Invalidate()
+eq(P.Stats(7966).low, 1400, "a written low: recomputed")
+eq(P.Stats("new"), nil, "no history")
+entry("new", { { 2518, 900, 900, 2 } }, 900); P.Invalidate()
+eq(P.Stats("new").usual, 900, "an item new to the database: read")
+db["new"] = nil; P.Invalidate()
+eq(P.Stats("new"), nil, "an item gone: nil again")
+
 if fails == 0 then print("ok") else print(fails .. " failures"); os.exit(1) end
