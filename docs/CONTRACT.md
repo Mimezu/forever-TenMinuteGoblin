@@ -20,6 +20,9 @@ TenMinuteGoblinDB = {
     [itemID] = { { q = units left, c = their total cost, t,
                    made = true (a craft: the mats' lots rolled up) | gathered = true (free, flagged) }, ... },
   },                                -- a sale consumes the oldest lots first; posts carry `basis` (the cost of what sold)
+  buyLots = {                       -- 0.16.3: AH units lotted at the purchase, waiting for their invoice
+    [itemID] = { n = units, t },    -- (the invoice lots only the rest; dropped after two days)
+  },
   farm = {                          -- the last 30 outings, out of town and out of instances
     { zone = uiMapID, skill = "Mining" | "Fishing" | "Herbalism" | "Skinning" | "Loot", seconds = active,
       items = { [itemID] = qty }, money = copper looted, t = start },
@@ -79,7 +82,7 @@ TenMinuteGoblinDB = {
           -- this client); the sale / expiry mail resolves it. cancelled = C_AuctionHouse.CancelAuction.
           soldQty = units sold so far (a commodity sells in parts; the owned list's quantity
                     drop raises it too), mailSold = units the sale mails paid for (the post
-                    closes when mailSold reaches qty; before 0.17, soldQty),
+                    closes when mailSold reaches qty; before 0.16.3, soldQty),
           basis = the lots' cost of what sold (summed over the parts),
           got = gross copper, net = gross - the house's cut (summed over the parts), back = qty returned },
       },
