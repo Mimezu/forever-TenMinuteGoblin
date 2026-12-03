@@ -2868,7 +2868,8 @@ local function HookMoneySources()
       local units = tonumber(quantity) or stack
       local cost = math.floor(price * units / stack)
       -- (a buy he cannot pay for is refused by the server: nothing to count)
-      if (tonumber(Plain(GetMoney())) or 0) < cost then return end
+      local purse = tonumber(Plain(GetMoney()))
+      if purse and purse < cost then return end
       local p = P.Price(itemID)
       local keep = G.KeepReason(itemID)
       local flip = not keep and p and L.MerchantFlip({ cost = price / stack, usual = p.anchor or p.level, sells = p.sells, speed = p.speed,

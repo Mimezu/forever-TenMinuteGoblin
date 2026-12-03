@@ -187,11 +187,14 @@ local function NewRow(parent, index, skip)
     local tickShown = m.done == true and m.again == nil
     self.again:SetShown(m.again ~= nil)
     self.pin:SetShown(pinShown)
-    self.tick:SetShown(tickShown and not pinShown)
+    self.tick:SetShown(tickShown)
+    -- (a done row with a Pin: the tick sits left of it)
+    self.tick:ClearAllPoints()
+    if tickShown and pinShown then self.tick:SetPoint("RIGHT", self.pin, "LEFT", -4, 0) else self.tick:SetPoint("RIGHT", -10, 0) end
     self.chevron:SetShown(m.section == true and m.onClick ~= nil and m.b == nil)
     -- what sits at the right edge pushes the numbers left of it
     local side = (calls and ((m.keepable and 4 or 3) * SMALL_SIZE + 2 * 4)) or (keepOnly and SMALL_SIZE)
-      or (pinShown and 46) or (m.again and SMALL_SIZE) or (tickShown and 18) or nil
+      or (pinShown and (46 + (tickShown and (4 + 18) or 0))) or (m.again and SMALL_SIZE) or (tickShown and 18) or nil
     -- (the name and its line stop short of the word column)
     self.name:SetWidth(m.word and 290 or 400)
     self.sub:SetWidth(m.word and 290 or 400)
