@@ -122,11 +122,16 @@ end
 local listeners, marksListeners = {}, {}
 local pendingChange
 local markCache = {} -- npcID -> VendorMark result (false for none), until anything changes
+-- While the listeners run, G.Calls is worked out once (the tracker, Today,
+-- Sell and Buy each ask): { mine, others, hidden }, copies handed out.
+local flushing, callsMemo = false, nil
+local merchantCosts -- itemID -> the newest merchant capture's unit cost (G.MerchantCost)
 
 -- what: prices | inventory | sales | merchants | recipes | money | calls | mode | items
 -- Item names arriving in a storm (GET_ITEM_INFO_RECEIVED) wait a second.
 function G.Changed(what)
   markCache = {}
+  callsMemo, merchantCosts = nil, nil
   pendingChange = pendingChange or {}
   pendingChange[what or "all"] = true
   if pendingChange.timer then return end
@@ -134,10 +139,12 @@ function G.Changed(what)
   C_Timer.After(what == "items" and 1 or 0.2, function()
     local what = pendingChange
     pendingChange = nil
+    flushing, callsMemo = true, nil
     for _, fn in ipairs(listeners) do Safe(fn, what) end
     if what.prices or what.merchants or what.mode or what.all then
       for _, fn in ipairs(marksListeners) do Safe(fn) end
     end
+    flushing, callsMemo = false, nil
   end)
 end
 
@@ -1119,13 +1126,20 @@ function G.Reachable(itemID)
 end
 
 -- A merchant's real unit price from his own visits (the newest capture).
+-- (the Buy page asks per deal: every merchant is read once per change, G.Changed drops it)
 function G.MerchantCost(itemID)
-  local best, bestAt
-  for _, merchant in pairs(db.merchants) do
-    local entry = merchant.items and merchant.items[itemID]
-    if entry and entry.cost and (bestAt == nil or (merchant.seen or 0) > bestAt) then best, bestAt = entry.cost, merchant.seen or 0 end
+  if not merchantCosts then
+    local costs, at = {}, {}
+    for _, merchant in pairs(db.merchants) do
+      for id, entry in pairs(merchant.items or {}) do
+        if type(entry) == "table" and entry.cost and (at[id] == nil or (merchant.seen or 0) > at[id]) then
+          costs[id], at[id] = entry.cost, merchant.seen or 0
+        end
+      end
+    end
+    merchantCosts = costs
   end
-  return best
+  return merchantCosts[itemID]
 end
 P.env.vendorCost = function(itemID) return G.MerchantCost(itemID) end
 
@@ -2123,7 +2137,7 @@ function G.LiveCalls(existing)
   return out
 end
 
-function G.Calls()
+local function CallsNow()
   local data = P.Data()
   local calls = L.Calls(data and data.advice, Now(), db.calls, session.start, G.Mode(), CanDo)
   local mine, others = L.SplitCalls(calls, myKey)
@@ -2214,6 +2228,28 @@ function G.Calls()
     end
   end
   L.Seen(db.seen, mine, Now())
+  return mine, others
+end
+
+-- Each call a table of its own, as a fresh G.Calls gives (a caller may write to its calls).
+local function CopyCalls(list)
+  local out = {}
+  for i, call in ipairs(list) do
+    local c = {}
+    for k, v in pairs(call) do c[k] = v end
+    out[i] = c
+  end
+  return out
+end
+
+-- mine (his open and done calls, live ones included), others (the other characters').
+function G.Calls()
+  if flushing and callsMemo then
+    G.hiddenCrafts = callsMemo[3]
+    return CopyCalls(callsMemo[1]), CopyCalls(callsMemo[2])
+  end
+  local mine, others = CallsNow()
+  if flushing then callsMemo = { CopyCalls(mine), CopyCalls(others), G.hiddenCrafts } end
   return mine, others
 end
 
