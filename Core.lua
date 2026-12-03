@@ -2129,8 +2129,12 @@ function G.Calls()
   local mine, others = L.SplitCalls(calls, myKey)
   for _, call in ipairs(G.LiveCalls(mine)) do table.insert(mine, call) end
   -- one brain for crafts: the Craft page's live verdict (Make / Skill-up) wins
-  local hiddenCrafts
-  mine, hiddenCrafts = L.CraftCheck(mine, G.LedgerRows())
+  -- (the ledger costs most of this function: built only when a craft call needs it)
+  local hiddenCrafts, anyCraft = 0, false
+  for _, call in ipairs(mine) do
+    if call.act == "craft" and call.done == nil then anyCraft = true break end
+  end
+  if anyCraft then mine, hiddenCrafts = L.CraftCheck(mine, G.LedgerRows()) end
   -- the live house re-derives the rest: post prices, buy validity, vendor flips
   local hiddenLive
   mine, hiddenLive = L.RepriceAll(mine, P.Now, function(call)
