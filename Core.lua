@@ -295,7 +295,8 @@ function G.Scan(callback)
     scan.waiting = nil
     for _, fn in ipairs(waiting) do if fn then Safe(fn, scan.results) end end
   end
-  local function Step()
+  local Step
+  local function StepBody()
     local stop = math.min(#keys, index + CHUNK - 1)
     for i = index, stop do
       local key = keys[i]
@@ -322,6 +323,14 @@ function G.Scan(callback)
     end
     index = stop + 1
     if index > #keys then Finish() else C_Timer.After(0, Step) end
+  end
+  -- (a chunk runs from a timer: an error there must not leave the scan running for the session)
+  Step = function()
+    local ok, err = pcall(StepBody)
+    if not ok then
+      scan.running, scan.waiting = false, nil
+      if db.settings.debug then Print("scan: " .. tostring(err)) end
+    end
   end
   Step()
 end
@@ -485,7 +494,8 @@ function G.TierHold(seconds)
 end
 
 local function TierNext()
-  if tierBusy or not AHOpen() then return end
+  -- (an empty queue: no retry timers, each search result would start another)
+  if tierBusy or not AHOpen() or #tierQueue == 0 then return end
   if GetTime() < tierHoldUntil then C_Timer.After(1, TierNext) return end
   if (GetTime() - playerSearchAt) < 8 then C_Timer.After(2, TierNext) return end
   if C_AuctionHouse.IsThrottledMessageSystemReady and Safe(C_AuctionHouse.IsThrottledMessageSystemReady) == false then
@@ -908,7 +918,11 @@ local function BankTabs()
     for bag = first, first + (NUM_BANKBAGSLOTS or 6) - 1 do table.insert(tabs, bag) end
     if Enum and Enum.BagIndex and Enum.BagIndex.Reagentbank then table.insert(tabs, Enum.BagIndex.Reagentbank) end
   end
-  table.insert(tabs, (Enum and Enum.BagIndex and Enum.BagIndex.Keyring) or -1)
+  -- the keyring (-1 when the enum is missing, unless the bank's own -1 is listed already)
+  local ring = (Enum and Enum.BagIndex and Enum.BagIndex.Keyring) or -1
+  local listed = false
+  for _, id in ipairs(tabs) do if id == ring then listed = true end end
+  if not listed then table.insert(tabs, ring) end
   return tabs
 end
 
@@ -1095,11 +1109,13 @@ end
 function G.AuctionCancelled(auctionID)
   local post = M.PostGone(me.posts, auctionID, Now())
   if post and post.item then
-    -- its units leave the stock now; the owned list is asked again shortly
-    local entry = me.inventory.auctions[post.item]
+    -- its units leave the stock now (the house it was posted at); the owned list is asked again shortly
+    local bw = post.house == "blackwater" or (post.house == nil and G.house == "blackwater")
+    local inv = bw and me.inventory.bwAuctions or me.inventory.auctions
+    local entry = inv and inv[post.item]
     if entry then
       entry.n = math.max(0, (entry.n or 0) - math.max(0, (post.qty or 1) - (post.soldQty or 0)))
-      if entry.n == 0 then me.inventory.auctions[post.item] = nil end
+      if entry.n == 0 then inv[post.item] = nil end
     end
     C_Timer.After(0.5, QueryOwned)
   end
@@ -2851,6 +2867,8 @@ local function HookMoneySources()
       stack = (type(stack) == "number" and stack > 0) and stack or 1
       local units = tonumber(quantity) or stack
       local cost = math.floor(price * units / stack)
+      -- (a buy he cannot pay for is refused by the server: nothing to count)
+      if (tonumber(Plain(GetMoney())) or 0) < cost then return end
       local p = P.Price(itemID)
       local keep = G.KeepReason(itemID)
       local flip = not keep and p and L.MerchantFlip({ cost = price / stack, usual = p.anchor or p.level, sells = p.sells, speed = p.speed,
@@ -3007,9 +3025,21 @@ function handlers.PLAYER_LOGOUT()
   if type(gold) == "number" and gold > 0 then me.gold = gold end
 end
 
-function handlers.BAG_UPDATE_DELAYED() SnapshotBagsSoon() end
-function handlers.BANKFRAME_OPENED() C_Timer.After(0.5, G.SnapshotBank) end
-function handlers.PLAYERBANKSLOTS_CHANGED() if BankFrame and BankFrame:IsShown() then C_Timer.After(1, G.SnapshotBank) end end
+-- (Forever's bank tabs change through the bag events: re-read while the bank is open, once a burst)
+local bankTimer
+local function SnapshotBankSoon()
+  if bankTimer then return end
+  bankTimer = true
+  C_Timer.After(1, function()
+    bankTimer = nil
+    -- (a closed bank reads as empty: never then)
+    if ctx.bank and not (BankFrame and BankFrame.IsShown and not BankFrame:IsShown()) then G.SnapshotBank() end
+  end)
+end
+function handlers.BAG_UPDATE_DELAYED() SnapshotBagsSoon(); if ctx.bank then SnapshotBankSoon() end end
+function handlers.BANKFRAME_OPENED() ctx.bank = true; C_Timer.After(0.5, G.SnapshotBank) end
+function handlers.BANKFRAME_CLOSED() ctx.bank = false end
+function handlers.PLAYERBANKSLOTS_CHANGED() if ctx.bank then SnapshotBankSoon() end end
 function handlers.PLAYER_LEVEL_UP() C_Timer.After(1, G.SnapshotCharacter) end
 function handlers.SKILL_LINES_CHANGED() C_Timer.After(1, G.SnapshotCharacter) end
 function handlers.ZONE_CHANGED_NEW_AREA() C_Timer.After(1, G.SnapshotCharacter) end
@@ -3061,7 +3091,7 @@ function handlers.TRAINER_CLOSED() ctx.trainer = false end
 local function SearchResults(kind, arg)
   if kind == "commodity" then
     local id = tonumber(Plain(arg))
-    if id then G.TierResults(id, nil, tierBusy == id and nil or "commodity") end
+    if id then G.TierResults(id, nil, "commodity") end
   else
     local id = type(arg) == "table" and tonumber(Plain(arg.itemID)) or nil
     if id then
@@ -3117,7 +3147,8 @@ function handlers.AUCTION_HOUSE_PURCHASE_COMPLETED(auctionID)
     G.CompleteBuy(bid.id, bid.qty or 1, bid.amount, false)
     G.MailBound(bid.id, bid.qty or 1)
   elseif active and active.call then
-    G.CompleteBuy(active.id, active.call.qty and 1 or 1, bid and bid.amount or nil, false)
+    G.CompleteBuy(active.id, 1, bid and bid.amount or nil, false)
+    G.MailBound(active.id, 1)
   end
   if G.Buy and G.Buy.Purchased then G.Buy.Purchased(bid and bid.id, bid and bid.qty or 1, auctionID) end
 end

@@ -233,7 +233,6 @@ local lastScan = 0
 local function VendorSeen(unit)
   if state.combat or (InCombatLockdown and InCombatLockdown()) then return end
   if Now() - lastScan < R.SCAN_GAP then return end
-  lastScan = Now()
   if not (UnitExists and UnitExists(unit)) or not G.VendorMark then return end
   local guid = UnitGUID and UnitGUID(unit)
   local npc = R.NpcID(guid)
@@ -241,6 +240,8 @@ local function VendorSeen(unit)
   if seenVendor[npc] then return end
   local visited = G.db and G.db.visited and G.db.visited[npc]
   if visited and (time() - visited) < 86400 then return end
+  -- (the slot goes to a merchant worth asking, not to any plate in the burst)
+  lastScan = Now()
   local mark = G.VendorMark(npc)
   if not (mark and (mark.gain or 0) > 0) then return end
   local big = (G.Rules and G.Rules().bigDeal) or R.BIG_DEAL
@@ -333,7 +334,7 @@ events:SetScript("OnEvent", function(_, name, ...)
   if h then h(...) end
 end)
 
--- Every 2 s: the event clears after its time; every 15 s while the AH is open, a look at the live
+-- Every 2 s: the event clears after its time; every 14 s while the AH is open, a look at the live
 -- calls.
 local ticks = 0
 C_Timer.NewTicker(2, function()
