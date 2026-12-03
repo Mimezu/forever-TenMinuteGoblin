@@ -64,7 +64,7 @@ local function InitDB()
   db = TenMinuteGoblinDB
   db.version = 1
   db.mode = L.Mode(db.mode)
-  Ensure(db, "settings", "chars", "merchants", "visited", "calls", "money", "sales", "salesByName", "seen", "keep", "lots", "farm", "demand", "houses", "fills")
+  Ensure(db, "settings", "chars", "merchants", "visited", "calls", "money", "sales", "salesByName", "seen", "keep", "lots", "farm", "demand", "houses", "fills", "buyLots")
   L.FillPrune(db.fills, Now())
   -- 0.15.0: live readings per house (his faction's, the neutral Blackwater house)
   Ensure(db.houses, "faction", "blackwater", "cuts")
@@ -1408,11 +1408,25 @@ end
 
 -- A buyer invoice: the exact cost of a buy call's units (replaces the
 -- purse-drop estimate) and the flips' cost basis.
+-- Units lotted at the purchase wait for their invoice (db.buyLots, two days):
+-- the invoice then adds no second lot. Returns how many of qty were waiting.
+local BUY_LOT_WAIT = 2 * 86400
+local function LottedAtPurchase(itemID, qty)
+  local w = db.buyLots[itemID]
+  if type(w) ~= "table" or (Now() - (w.t or 0)) > BUY_LOT_WAIT then db.buyLots[itemID] = nil return 0 end
+  local used = math.min(w.n or 0, qty)
+  w.n = (w.n or 0) - used
+  if w.n <= 0 then db.buyLots[itemID] = nil end
+  return used
+end
+
 function G.LinkBuy(itemID, cost, qty)
   M.FlipBought(db.money.flips, itemID, cost)
   local newest, newestT
   for callId, o in pairs(db.calls) do
-    if type(o) == "table" and o.state == "done" and o.id == itemID and o.from == nil and not o.sold and type(o.paid) == "number" then
+    -- (a call whose units all have their invoice is not this one's)
+    if type(o) == "table" and o.state == "done" and o.id == itemID and o.from == nil and not o.sold and type(o.paid) == "number"
+        and (o.qtyExact or 0) < (o.qty or 1) then
       local t = o.done or o.t or 0
       if newestT == nil or t > newestT then newest, newestT = o, t end
     end
@@ -1422,6 +1436,7 @@ function G.LinkBuy(itemID, cost, qty)
     newest.paid = newest.paidExact
     newest.qtyExact = (newest.qtyExact or 0) + (qty or 1)
     if (newest.qty or 0) < newest.qtyExact then newest.qty = newest.qtyExact end
+    LottedAtPurchase(itemID, qty or 1)
     G.Changed("calls")
   else
     G.CompleteBuy(itemID, qty, cost, true)
@@ -1433,6 +1448,19 @@ end
 function G.CompleteBuy(itemID, qty, paid, exact)
   if type(itemID) ~= "number" then return nil end
   qty = (type(qty) == "number" and qty > 0) and qty or 1
+  -- the lot: at the purchase (then remembered), or from the invoice for what the purchase did not lot
+  local function AddLot()
+    if not (type(paid) == "number" and paid > 0) then return end
+    if exact then
+      local rest = qty - LottedAtPurchase(itemID, qty)
+      if rest > 0 then CAP.LotAdd(db.lots, itemID, rest, math.floor(paid * rest / qty + 0.5), Now()) end
+    else
+      CAP.LotAdd(db.lots, itemID, qty, paid, Now())
+      local w = type(db.buyLots[itemID]) == "table" and db.buyLots[itemID] or { n = 0 }
+      w.n, w.t = (w.n or 0) + qty, Now()
+      db.buyLots[itemID] = w
+    end
+  end
   local mine = G.Calls()
   for _, call in ipairs(mine) do
     if call.key == "buy" and call.id == itemID then
@@ -1447,11 +1475,11 @@ function G.CompleteBuy(itemID, qty, paid, exact)
         end
       end
       G.SetCallState(call.call, "done", extra)
-      if type(paid) == "number" and paid > 0 then CAP.LotAdd(db.lots, itemID, qty, paid, Now()) end
+      AddLot()
       return call
     end
   end
-  if type(paid) == "number" and paid > 0 then CAP.LotAdd(db.lots, itemID, qty, paid, Now()) end
+  AddLot()
   return nil
 end
 
