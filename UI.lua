@@ -22,7 +22,7 @@ local PAGES = {
 }
 
 local window, content, tabs, pages, current
-UI.ROWS, UI.PAGES = ROWS, PAGES
+UI.PAGES = PAGES
 -- the page shown and its key (for the pad)
 function UI.Current() return current and pages and pages[current], current end
 local function Now() return time() end
@@ -183,12 +183,20 @@ local function NewRow(parent, index, skip)
     self.keep:SetShown((calls or keepOnly) and m.keepable ~= nil)
     self.keep:ClearAllPoints()
     if keepOnly then self.keep:SetPoint("RIGHT", -8, 0) else self.keep:SetPoint("RIGHT", self.pass, "LEFT", -4, 0) end
+    local pinShown = m.waypoint ~= nil and not calls
+    local tickShown = m.done == true and m.again == nil
     self.again:SetShown(m.again ~= nil)
-    self.pin:SetShown(m.waypoint ~= nil and not calls)
-    self.tick:SetShown(m.done == true and m.again == nil)
+    self.pin:SetShown(pinShown)
+    self.tick:SetShown(tickShown and not pinShown)
     self.chevron:SetShown(m.section == true and m.onClick ~= nil and m.b == nil)
-    if calls or keepOnly then
-      local shift = keepOnly and (8 + SMALL_SIZE + 10) or (8 + (m.keepable and 4 or 3) * SMALL_SIZE + 2 * 4 + 10) -- past the buttons
+    -- what sits at the right edge pushes the numbers left of it
+    local side = (calls and ((m.keepable and 4 or 3) * SMALL_SIZE + 2 * 4)) or (keepOnly and SMALL_SIZE)
+      or (pinShown and 46) or (m.again and SMALL_SIZE) or (tickShown and 18) or nil
+    -- (the name and its line stop short of the word column)
+    self.name:SetWidth(m.word and 290 or 400)
+    self.sub:SetWidth(m.word and 290 or 400)
+    if side then
+      local shift = 8 + side + 10 -- past the buttons
       self.b:ClearAllPoints(); self.b:SetPoint("RIGHT", -shift, 4)
       self.bLabel:ClearAllPoints(); self.bLabel:SetPoint("RIGHT", -shift, -9)
       self.a:ClearAllPoints(); self.a:SetPoint("RIGHT", -(shift + 112), 4)
@@ -251,10 +259,8 @@ local function NewPage(def)
   page.thumb.tex = page.thumb:CreateTexture(nil, "OVERLAY")
   page.thumb.tex:SetAllPoints()
   page.thumb.tex:SetColorTexture(0.94, 0.86, 0.69, 0.7)
-  page.thumb:SetScript("OnMouseDown", function(self) self.dragging = true end)
-  page.thumb:SetScript("OnMouseUp", function(self) self.dragging = false end)
-  page.thumb:SetScript("OnUpdate", function(self)
-    if not self.dragging then return end
+  -- (the drag runs every frame only while the thumb is held; hidden mid-drag, it lets go)
+  local function Drag(self)
     local _, y = GetCursorPosition()
     local scale = page:GetEffectiveScale()
     local top = page.track:GetTop()
@@ -264,7 +270,11 @@ local function NewPage(def)
     local total = page.view and #(page.view.rows or {}) or 0
     local newOffset = math.floor(frac * math.max(0, total - #page.rows) + 0.5)
     if newOffset ~= page.offset then page.offset = newOffset; UI.Draw(page) end
-  end)
+  end
+  local function Release(self) self.dragging = false; self:SetScript("OnUpdate", nil) end
+  page.thumb:SetScript("OnMouseDown", function(self) self.dragging = true; self:SetScript("OnUpdate", Drag) end)
+  page.thumb:SetScript("OnMouseUp", Release)
+  page.thumb:SetScript("OnHide", Release)
   page.showAllButton = S.NewButton(page, "Show all", nil, nil, 120, function()
     page.showAll = not page.showAll
     UI.Refresh()
@@ -318,7 +328,8 @@ function UI.Show(page, view, push, animate)
     page.view.offset = page.offset
     table.insert(page.stack, page.view)
   end
-  local same = page.view and view and page.view.title == view.title and not push
+  -- (Today's and Money's titles carry live numbers: their key names them)
+  local same = page.view and view and (page.view.key or page.view.title) == (view.key or view.title) and not push
   page.view = view
   if not same then page.offset = view.offset or 0 end
   UI.Draw(page, animate or push)
@@ -385,7 +396,8 @@ function UI.Draw(page, animate)
   else
     page.showAllButton:Hide()
   end
-  for _, extra in ipairs(page.extras or {}) do extra:SetShown(#page.stack == 0) end
+  -- (an extra its page put away, tmgOff, stays hidden)
+  for _, extra in ipairs(page.extras or {}) do extra:SetShown(#page.stack == 0 and not extra.tmgOff) end
   if animate then S.FadeIn(page, 0.1) end
   if UI.pad then UI.pad:Refresh() end
 end
@@ -526,7 +538,7 @@ local function BagModel(row)
     icon = row.icon, name = row.suffix and (row.name .. " " .. row.suffix) or row.name, sub = sub,
     word = row.held and "Flip" or row.word, wordColor = WORD_COLORS[row.word] or S.GREY,
     a = row.now and L.MoneyColor(row.now) or nil, aLabel = "Now", b = row.usual and L.MoneyColor(row.usual) or nil, bLabel = "Usual",
-    onClick = Open(row.suffix and (row.name .. " " .. row.suffix) or row.name), tip = "Sells " .. word,
+    onClick = Open(row.suffix and (row.name .. " " .. row.suffix) or row.name), tip = word ~= "?" and ("Sells " .. word:lower()) or nil,
     call = row.call, id = row.id,
   }
 end
@@ -665,7 +677,8 @@ end
 -- A bought flip: "Iron Bar ×10 · Holding · sell Fri" until its sell call
 -- arrives; the live status word when it is due (Sell now, Late, Below floor).
 local function HoldingModel(h)
-  local word, left, fc, live = h.id and G.HoldStatus(h.id)
+  local word, left, fc, live
+  if h.id then word, left, fc, live = G.HoldStatus(h.id) end
   local name = (h.id and G.ItemName(h.id) or h.call) .. ((h.qty or 1) > 1 and (" " .. TIMES .. h.qty) or "")
   name = name .. "  \194\183  " .. L.HoldingText({ sellBy = h.sellBy or (fc and fc.by) })
   local target = h.sellAt or (fc and fc.target)
@@ -712,6 +725,16 @@ end
 -- crafts: each row acts), one Sell line and one Buy line for the rest of
 -- those pages; Flips (the calls as one line each, the bought ones held, the
 -- skipped ones' proof); Hold; Later; one money line.
+-- Kept items, each with Show again (a sub-list that follows its own presses).
+local function KeptView()
+  local list = {}
+  for _, id in ipairs(G.KeptList()) do
+    table.insert(list, { icon = ItemIcon(id), name = G.ItemName(id) or ("#" .. id),
+      again = function() G.Keep(id, false); UI.Refresh() end })
+  end
+  return { title = "Kept", rows = list, empty = "Nothing kept", rebuild = KeptView }
+end
+
 function UI.TodayView(page)
   local rows = {}
   local data = P.Data()
@@ -830,19 +853,13 @@ function UI.TodayView(page)
   table.insert(rows, Section(moneyText, nil, function() UI.Select("money") end, Right()))
   local kept = G.KeptList()
   if #kept > 0 then
-    table.insert(rows, Section("Kept", #kept, function()
-      local list = {}
-      for _, id in ipairs(kept) do
-        table.insert(list, { icon = ItemIcon(id), name = G.ItemName(id) or ("#" .. id), sub = "Never sold",
-          again = function() G.Keep(id, false); UI.Refresh() end })
-      end
-      UI.Show(page, { title = "Kept", rows = list, empty = "Nothing kept" }, true)
-    end, "Never sold"))
+    table.insert(rows, Section("Kept", #kept, function() UI.Show(page, KeptView(), true) end, "Never sold"))
   end
   table.insert(rows, Section("Today's calls", nil, function() UI.Show(page, UI.DayView(page), true) end))
   local empty, action = ScanEmpty("Nothing to do")
-  return { title = G.Brief() or "Today", rows = rows, empty = empty, action = action,
-    note = #notes > 0 and table.concat(notes, "  \194\183  ") or nil }
+  return { key = "today", title = G.Brief() or "Today", rows = rows, empty = empty, action = action,
+    note = #notes > 0 and table.concat(notes, "  \194\183  ") or nil,
+    rebuild = function() return UI.TodayView(page) end }
 end
 
 ---------------------------------------------------------------------------
@@ -1054,12 +1071,8 @@ function UI.DayView(page)
       UI.Show(page, { title = "Last 7 days", rows = list, empty = "Nothing yet" }, true)
     end, "Last 7 days"))
   end
-  return { title = "Today's calls", rows = rows, empty = "No calls yet" }
+  return { title = "Today's calls", rows = rows, empty = "No calls yet", rebuild = function() return UI.DayView(page) end }
 end
-
----------------------------------------------------------------------------
--- Craft, Money
----------------------------------------------------------------------------
 
 ---------------------------------------------------------------------------
 -- Buy: what is worth buying now, one press to check, one to buy (Buy.lua).
@@ -1216,7 +1229,7 @@ end
 
 function UI.ProfessionTabs(page, professions)
   page.extras = page.extras or {}
-  for _, b in ipairs(page.extras) do b:Hide() end
+  for _, b in ipairs(page.extras) do b:Hide(); b.tmgOff = true end
   local x = 10
   for i, prof in ipairs(professions) do
     local b = page.extras[i]
@@ -1229,9 +1242,13 @@ function UI.ProfessionTabs(page, professions)
     b:SetPoint("BOTTOMLEFT", x, 6)
     b:SetScript("OnClick", function() page.profession = prof; UI.Refresh() end)
     S.SetSelected(b, prof == page.profession)
+    b.tmgOff = nil
     b:Show()
     x = x + 114
   end
+  -- (Show all sits at the bottom's middle: the tabs reach it from three on, so it moves right)
+  page.showAllButton:ClearAllPoints()
+  if x > (W - 120) / 2 then page.showAllButton:SetPoint("BOTTOMRIGHT", -12, 8) else page.showAllButton:SetPoint("BOTTOM", 0, 8) end
 end
 
 local PERIOD_INDEX = { today = 1, week = 2, month = 3, all = 4 }
@@ -1431,7 +1448,7 @@ function UI.MoneyView(page)
   local worth, worthN = G.StockWorth()
   if worth > 0 then
     table.insert(rows, { name = "Stock", sub = worthN .. (worthN == 1 and " item" or " items"), icon = ICONS .. "INV_Misc_Bag_08",
-      b = "~" .. L.MoneyColor(worth), bLabel = "Worth", tip = "Usual price after the cut, items that sell" })
+      b = "~" .. L.MoneyColor(worth), bLabel = "Worth", tip = "After the cut" })
   end
   if bought > 0 or sold > 0 then
     table.insert(rows, { name = "Flips", sub = "Bought " .. L.Money(bought) .. "  \194\183  Sold " .. L.Money(sold), icon = ICONS .. "INV_Misc_Bag_10_Blue", b = L.Gain(flips), bLabel = "Profit", bColor = flips >= 0 and S.GREEN or S.RED })
@@ -1454,7 +1471,7 @@ function UI.MoneyView(page)
     if rate then title = title .. "  \194\183  " .. L.Gain(rate) .. "/h" end
   end
   page.periods:Select(PERIOD_INDEX[page.period])
-  return { title = title, rows = rows, empty = "Nothing yet" }
+  return { key = "money", title = title, rows = rows, empty = "Nothing yet" }
 end
 
 -- All characters / one, when there is more than one. Returns the name shown
@@ -1467,6 +1484,7 @@ function UI.CharFilter(page)
     table.insert(page.extras, page.charButton)
   end
   page.charButton:SetShown(#chars > 1)
+  page.charButton.tmgOff = #chars <= 1 or nil
   local label = "All characters"
   for _, c in ipairs(chars) do if c.key == page.char then label = c.name end end
   page.charButton.label:SetText(label)
@@ -1512,10 +1530,6 @@ function UI.MoneyBars(page, sum, today)
     end
   end
 end
-
----------------------------------------------------------------------------
--- The window
----------------------------------------------------------------------------
 
 ---------------------------------------------------------------------------
 -- Crates: Waylaid Crates by cost per Merchant's Favor (the crate + its
@@ -1933,6 +1947,12 @@ local function Celebrate(line, text)
   ag:Stop(); ag:Play()
 end
 
+-- (a redraw while a tick plays: the line holds a call again, so the fade stops)
+local function StopCelebrate(line)
+  local ag = rawget(line, "tmgCelebrate")
+  if type(ag) == "table" and ag:IsPlaying() then ag:Stop(); line:SetAlpha(1) end
+end
+
 function UI.Tracker(afterCelebration)
   if not G.db then return end
   local settings = G.db.settings
@@ -1983,6 +2003,7 @@ function UI.Tracker(afterCelebration)
       line.call = nil
       shown = shown + 1
     elseif call then
+      StopCelebrate(line)
       line.text:SetText(L.Sentence(call, call.id and G.ItemName(call.id) or call.name, L.Forecast(call.id and P.DataItem(call.id))))
       S.Color(line.text, call.live and S.GREEN or S.GOLD)
       line.tick:Hide(); line.dot:Show()
@@ -1991,6 +2012,7 @@ function UI.Tracker(afterCelebration)
       line:Show()
       shown = shown + 1
     elseif more then
+      StopCelebrate(line)
       line.text:SetText("More " .. more)
       S.Color(line.text, S.DIM)
       line.tick:Hide(); line.dot:Hide()
@@ -2189,7 +2211,7 @@ function UI.Briefing()
   local lines = { brief or "Notes" }
   for _, note in ipairs(notes) do table.insert(lines, note) end
   for i, line in ipairs(toast.lines) do line:SetText(lines[i] or "") end
-  toast:SetHeight(S.INSET.top + S.INSET.bottom + 16 * math.max(#lines, 1) + 40)
+  toast:SetHeight(S.INSET.top + S.INSET.bottom + 16 * math.max(math.min(#lines, #toast.lines), 1) + 40)
   toast.age:SetText("Calls " .. L.AgeText(data.age))
   toast:Show()
   S.FadeIn(toast, 0.3)

@@ -368,7 +368,7 @@ function Buy.Purchased(itemID, qty)
   C_Timer.After(1, function() Receipt(a) end)
 end
 
--- Every second while a row is armed: the check's answer, the 15 s window.
+-- Twice a second while a row is armed: the check's answer, the 15 s window.
 local ticker = CreateFrame("Frame")
 local since = 0
 ticker:SetScript("OnUpdate", function(_, elapsed)

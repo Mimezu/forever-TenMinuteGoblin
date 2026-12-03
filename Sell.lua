@@ -327,7 +327,7 @@ function Sell.PostPress(itemID)
   state.justPosted[head.id] = GetTime()
   state.reposts[head.id] = nil
   -- no word from the house in time: not posted
-  C_Timer.After(L.POST_WAIT, function() Sell.PostSettle(order, false) end)
+  C_Timer.After(L.POST_WAIT, function() if not order.created then Sell.PostSettle(order, false) end end)
 end
 
 local function Unsettled(created)
@@ -454,8 +454,6 @@ function Sell.Inbox()
   end
   return mails
 end
-
-function Sell.MailPick() return L.MailPick(Sell.Inbox(), FreeSlots()) end
 
 function Sell.MailPress()
   if Fighting() or not MailOpen() then return end
