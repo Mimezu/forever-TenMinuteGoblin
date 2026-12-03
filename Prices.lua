@@ -428,17 +428,19 @@ function P.Own(itemID)
 end
 
 -- level ("fast" | "slow" | nil), confidence ("known" | "likely" | "unknown")
+-- (one evidence table, refilled: the deal scan asks for 30 000 items; L.Sells keeps none of it)
+local sellsExtra = {}
 function P.Sells(key)
   local itemID = P.KeyItem(key)
   local item = P.DataItem(itemID or key)
   local _, rate = P.TSM(itemID)
-  return L.Sells(P.Stats(key), {
-    own = P.Own(itemID),
-    sold = item and item.sold,
-    sells = item and item.sells,
-    rate = rate,
-    windowDays = P.ScanDays(),
-  })
+  local extra = sellsExtra
+  extra.own = P.Own(itemID)
+  extra.sold = item and item.sold or nil
+  extra.sells = item and item.sells or nil
+  extra.rate = rate
+  extra.windowDays = P.ScanDays()
+  return L.Sells(P.Stats(key), extra)
 end
 
 -- Everything L.RecipeProfit and the merchant rules ask about one item.
