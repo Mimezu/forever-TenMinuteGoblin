@@ -3,6 +3,8 @@
 -- window, leather from the Legacy-Challenge-BG atlas, plate buttons from the
 -- common-button-list atlas, side tabs from common-sidetab, FRIZQT text in
 -- gold, warm cards with hairline edges, short fade-ins. No dependency.
+-- The Clean Forever look (CleanSkin.lua, /goblin look) covers what these
+-- builders make while it is chosen; S.Clean is nil until that file loads.
 local S = {}
 TenMinuteGoblin.Skin = S
 
@@ -10,6 +12,14 @@ S.FONT = "Fonts\\FRIZQT__.TTF"
 S.GOLD, S.YELLOW, S.GREY, S.DIM = { 0.94, 0.86, 0.69 }, { 1, 0.82, 0 }, { 0.78, 0.78, 0.78 }, { 0.62, 0.62, 0.62 }
 S.GREEN, S.RED, S.WHITE = { 0.45, 0.9, 0.5 }, { 1, 0.45, 0.4 }, { 1, 1, 1 }
 local MEDIA = "Interface\\AddOns\\TenMinuteGoblin\\Media\\"
+-- Every text's palette colour (S.Text, S.Color): a look change re-inks them.
+S.inks = setmetatable({}, { __mode = "k" })
+local function Clean(frame, role, o)
+  if S.Clean then return S.Clean:Add(frame, role, o) end
+end
+-- S.Role(frame, role, { textures = { the Legacy pieces it covers } }): a
+-- surface the window made itself (a row, a card) joins Clean Forever.
+S.Role = Clean
 
 local function Texture(frame, atlas, layer, sub)
   local t = frame:CreateTexture(nil, layer or "BACKGROUND", nil, sub or 0)
@@ -130,6 +140,7 @@ function S.Text(parent, value, x, y, width, size, color)
   font:SetJustifyH("LEFT")
   color = color or S.GOLD
   font:SetTextColor(color[1], color[2], color[3])
+  S.inks[font] = color
   font:SetText(value or "")
   return font
 end
@@ -144,6 +155,7 @@ end
 
 function S.Color(font, color)
   font:SetTextColor(color[1], color[2], color[3])
+  S.inks[font] = color
 end
 
 -- A yellow heading with a fading gold rule under it.
@@ -188,9 +200,11 @@ local function LabelColor(button)
   local label = button.label
   if not label then return end
   if not button:IsEnabled() then S.Color(label, S.DIM)
+  elseif (button.selected or button.tmgPrimary) and S.Clean and S.Clean:On() then S.Color(label, S.Clean.colors.goldInk)
   elseif button.selected then S.Color(label, S.YELLOW)
   else S.Color(label, S.GOLD) end
 end
+S.LabelColor = LabelColor
 
 -- The plate on any button: atlas rim, surface fill, an amber hover wash.
 function S.Button(button)
@@ -210,6 +224,7 @@ function S.Button(button)
   button:HookScript("OnMouseUp", function() pressed = false; Update() end)
   button:HookScript("OnHide", function() pressed = false; Update() end)
   button:HookScript("OnEnable", Update); button:HookScript("OnDisable", Update)
+  Clean(button, "button", { plates = { art }, textures = { fill, hover } })
   return art
 end
 
@@ -231,6 +246,7 @@ function S.NewButton(parent, label, x, y, width, action, size, height)
   button.selection:SetPoint("BOTTOMRIGHT", -4, 4)
   button.selection:SetColorTexture(1, 0.72, 0.2, 0.2)
   button.selection:Hide()
+  Clean(button, "button", { textures = { button.selection }, selected = function() return button.selected end })
   button:SetScript("OnEnter", ShowTooltip)
   button:SetScript("OnLeave", HideTooltip)
   button:HookScript("OnEnable", LabelColor)
@@ -244,6 +260,16 @@ function S.SetSelected(button, value)
   button.selected = value == true
   if button.selection then button.selection:SetShown(button.selected) end
   LabelColor(button)
+  if S.Clean then S.Clean:Paint(button) end
+end
+
+-- The main press of a page (Next, Post, Buy, Scan): in Clean Forever bronze
+-- with a gold rim and gold ink; in Legacy a plate like the rest.
+function S.Primary(button)
+  button.tmgPrimary = true
+  LabelColor(button)
+  if S.Clean then S.Clean:Paint(button) end
+  return button
 end
 
 -- Joined choice: one row of plates, one selected (Today / Week / Month / All).
@@ -286,8 +312,9 @@ function S.Card(parent, title, x, y, width, height)
     line:SetColorTexture(0.68, 0.50, 0.26, alpha)
     return line
   end
-  Edge("TOPLEFT", "TOPRIGHT", nil, 1, 0.55); Edge("BOTTOMLEFT", "BOTTOMRIGHT", nil, 1, 0.3)
-  Edge("TOPLEFT", "BOTTOMLEFT", 1, nil, 0.3); Edge("TOPRIGHT", "BOTTOMRIGHT", 1, nil, 0.3)
+  local legacy = { surface, wash, -- (what Clean Forever covers)
+    Edge("TOPLEFT", "TOPRIGHT", nil, 1, 0.55), Edge("BOTTOMLEFT", "BOTTOMRIGHT", nil, 1, 0.3),
+    Edge("TOPLEFT", "BOTTOMLEFT", 1, nil, 0.3), Edge("TOPRIGHT", "BOTTOMRIGHT", 1, nil, 0.3) }
   if title then
     local band = card:CreateTexture(nil, "BACKGROUND", nil, -1)
     band:SetPoint("TOPLEFT", 1, -1); band:SetPoint("TOPRIGHT", -1, -1); band:SetHeight(29)
@@ -299,6 +326,7 @@ function S.Card(parent, title, x, y, width, height)
     card.right = S.Text(card, "", nil, nil, nil, 11, S.GREY)
     card.right:SetPoint("TOPRIGHT", -12, -10)
     card.right:SetJustifyH("RIGHT")
+    table.insert(legacy, band); table.insert(legacy, shade)
     local line = card:CreateTexture(nil, "BORDER")
     line:SetPoint("TOPLEFT", 10, -30); line:SetSize(width - 20, 1)
     line:SetColorTexture(0.68, 0.50, 0.26, 0.25)
@@ -310,7 +338,9 @@ function S.Card(parent, title, x, y, width, height)
     else
       divider:Hide()
     end
+    table.insert(legacy, line); table.insert(legacy, divider)
   end
+  Clean(card, "card", { textures = legacy })
   return card
 end
 
@@ -338,6 +368,7 @@ function S.SideTab(window, icon, name, onClick)
     glyph:SetSize(34, 34)
     if glyph.SetTexCoord then glyph:SetTexCoord(0.07, 0.93, 0.07, 0.93) end
   end
+  local shape = mask and { w = 50, h = 50, coords = { 0, 1, 0, 1 } } or { w = 34, h = 34, coords = { 0.07, 0.93, 0.07, 0.93 } }
   tab.icon = glyph
   tab.selected = tab:CreateTexture(nil, "OVERLAY")
   tab.selected:SetAtlas("common-sidetab-selected", true)
@@ -370,8 +401,11 @@ function S.SideTab(window, icon, name, onClick)
   function tab:SetOn(on)
     self.selected:SetShown(on)
     Paint()
+    if S.Clean then S.Clean:Paint(self) end
   end
   Paint()
+  Clean(tab, "sidetab", { textures = { background, tab.selected, hover }, inset = S.Clean and S.Clean.TAB_INSET,
+    icon = glyph, mask = mask or nil, iconShape = shape, selected = function() return tab.selected:IsShown() end })
   return tab
 end
 
@@ -417,9 +451,10 @@ function S.Chrome(frame, title, onClose)
   local close = CreateFrame("Button", nil, top, "UIPanelCloseButtonNoScripts")
   close:SetSize(28, 28)
   close:SetPoint("TOPRIGHT", border, "TOPRIGHT", 0, 3)
-  close:SetScript("OnClick", function()
+  local function Close()
     if onClose then onClose() else frame:Hide() end
-  end)
+  end
+  close:SetScript("OnClick", Close)
   local drag = CreateFrame("Frame", nil, top)
   drag:SetPoint("TOPLEFT", border, "TOPLEFT", 0, -1)
   drag:SetPoint("TOPRIGHT", close, "TOPLEFT", -4, -2)
@@ -428,6 +463,10 @@ function S.Chrome(frame, title, onClose)
   drag:RegisterForDrag("LeftButton")
   drag:SetScript("OnDragStart", function() frame:StartMoving() end)
   drag:SetScript("OnDragStop", function() frame:StopMovingOrSizing() end)
+  -- Clean Forever: a smooth plate, its own close; the leather, the metal
+  -- border and the Legacy close hidden (the close outright: never two X)
+  Clean(frame, "window", { inset = S.Clean and S.Clean.WINDOW_INSET, textures = { leather }, frames = { border, close },
+    heading = titleText, chrome = top, onClose = Close })
   return { title = titleText, close = close, border = border }
 end
 

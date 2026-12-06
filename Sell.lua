@@ -488,6 +488,7 @@ do
   local rim = toast:CreateTexture(nil, "BORDER")
   rim:SetPoint("BOTTOMLEFT", 6, 0); rim:SetPoint("BOTTOMRIGHT", -6, 0); rim:SetHeight(1)
   rim:SetColorTexture(0.68, 0.5, 0.26, 0.5)
+  S.Role(toast, "card", { textures = { back, rim }, float = true })
   toast.icon = toast:CreateTexture(nil, "ARTWORK")
   toast.icon:SetSize(32, 32)
   toast.icon:SetPoint("LEFT", 8, 0)
@@ -533,7 +534,7 @@ end
 -- Beside the merchant and the mailbox: one button each, on UIParent
 ---------------------------------------------------------------------------
 local function SideButton(onClick, width)
-  local b = S.NewButton(UIParent, "", nil, nil, width or 220, nil, 12, 30)
+  local b = S.Primary(S.NewButton(UIParent, "", nil, nil, width or 220, nil, 12, 30))
   b:SetFrameStrata("HIGH")
   b:Hide()
   b:SetScript("OnClick", function()

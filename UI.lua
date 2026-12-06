@@ -50,6 +50,7 @@ local function SmallButton(row, kind, tip)
   local hover = b:CreateTexture(nil, "HIGHLIGHT")
   hover:SetAllPoints()
   hover:SetColorTexture(1, 0.7, 0.2, 0.2)
+  S.Role(b, "icon", { textures = { hover } })
   S.Tooltip(b, tip)
   b:SetScript("OnEnter", S.ShowTooltip)
   b:SetScript("OnLeave", S.HideTooltip)
@@ -71,6 +72,7 @@ local function NewRow(parent, index, skip)
   local hover = row:CreateTexture(nil, "HIGHLIGHT")
   hover:SetAllPoints()
   hover:SetColorTexture(1, 0.7, 0.2, 0.1)
+  S.Role(row, "row", { textures = { fill, line, hover } })
   row.icon = row:CreateTexture(nil, "ARTWORK")
   row.icon:SetSize(26, 26)
   row.icon:SetPoint("LEFT", 8, 0)
@@ -262,6 +264,7 @@ local function NewPage(def)
   page.thumb.tex = page.thumb:CreateTexture(nil, "OVERLAY")
   page.thumb.tex:SetAllPoints()
   page.thumb.tex:SetColorTexture(0.94, 0.86, 0.69, 0.7)
+  S.Role(page.thumb, "thumb", { textures = { page.thumb.tex } })
   -- (the drag runs every frame only while the thumb is held; hidden mid-drag, it lets go)
   local function Drag(self)
     local _, y = GetCursorPosition()
@@ -297,7 +300,7 @@ local function NewPage(def)
   for i = 1, ROWS - panel do page.rows[i] = NewRow(page, i, panel) end
   page.empty = S.Note(page, 20, -(top + 24), W - 40, 2, 14, S.GREY)
   page.empty:SetJustifyH("CENTER")
-  page.action = S.NewButton(page, "Scan", nil, nil, 120, nil, 13, 30)
+  page.action = S.Primary(S.NewButton(page, "Scan", nil, nil, 120, nil, 13, 30))
   page.action:SetPoint("TOP", page.empty, "BOTTOM", 0, -10)
   page.action:Hide()
   page.back = S.NewButton(page, "Back", 10, -(H - 30), 90, function() UI.Back(page) end, 12, 26)
@@ -1273,6 +1276,7 @@ local function BuildMoneyPanel(page)
   local fill = S.Surface(panel, "BACKGROUND", -2, 0.9)
   fill:SetAllPoints()
   fill:SetAlpha(0.45)
+  S.Role(panel, "well", { textures = { fill } })
   panel.title = S.Text(panel, "", 10, -6, CHART_W, 12, S.GOLD)
   panel.title:SetWordWrap(false)
   panel.box = CreateFrame("Frame", nil, panel)
@@ -1744,6 +1748,7 @@ local function Build()
   local back = S.Surface(content, "BACKGROUND", -3, 0.95)
   back:SetAllPoints()
   back:SetAlpha(0.9)
+  S.Role(content, "card", { textures = { back }, inset = { 0, 0, 0, 2 } }) -- (the version line under it)
 
   pages, tabs = {}, {}
   local previous
@@ -1757,7 +1762,7 @@ local function Build()
   end
   -- Today: the Next press on top (the click is the press: a hardware event,
   -- one action each); the pad starts on it while it can act
-  pages.today.next = S.NewButton(pages.today, "Next", 10, -(HEADER + 6), W - 20, function() UI.NextPress() end, 14, ROW_H - 4)
+  pages.today.next = S.Primary(S.NewButton(pages.today, "Next", 10, -(HEADER + 6), W - 20, function() UI.NextPress() end, 14, ROW_H - 4))
   pages.today.next.label:ClearAllPoints()
   pages.today.next.label:SetPoint("LEFT", 14, 0)
   pages.today.next.label:SetPoint("RIGHT", -14, 0)
@@ -1784,10 +1789,10 @@ local function Build()
   pages.buy.extras = { pages.buy.unproven }
   -- Buy: one press button, its label moving on; the press is the click's own
   -- (a hardware event: the mouse or the pad's A), one protected call each
-  pages.buy.bar = { buy = S.NewButton(pages.buy, "Check", nil, nil, 320, function()
+  pages.buy.bar = { buy = S.Primary(S.NewButton(pages.buy, "Check", nil, nil, 320, function()
     G.Buy.Press()
     UI.Refresh()
-  end, 12, 30) }
+  end, 12, 30)) }
   pages.buy.bar.buy:Hide()
   -- Sell: the bar of presses (each one action, the button stays where it is)
   local sell = pages.sell
@@ -1807,6 +1812,7 @@ local function Build()
   }
   sell.bar.all = { sell.bar.post, sell.bar.skip, sell.bar.repost, sell.bar.collect, sell.bar.vendor }
   for _, b in ipairs(sell.bar.all) do b:Hide() end
+  for _, b in ipairs({ sell.bar.post, sell.bar.repost, sell.bar.collect, sell.bar.vendor }) do S.Primary(b) end
 
   window.version = S.Text(window, "", nil, nil, 120, 10, S.DIM)
   window.version:SetPoint("BOTTOMLEFT", inset.left + 6, 4)
@@ -2200,12 +2206,13 @@ function UI.Briefing()
     local back = S.Surface(toast.body, "BACKGROUND", -3, 0.95)
     back:SetAllPoints()
     back:SetAlpha(0.9)
+    S.Role(toast.body, "card", { textures = { back } })
     toast.lines = {}
     for i = 1, 4 do
       toast.lines[i] = S.Text(toast.body, "", 10, -6 - (i - 1) * 16, 290, i == 1 and 13 or 11, i == 1 and S.YELLOW or S.GREY)
       toast.lines[i]:SetWordWrap(false)
     end
-    toast.open = S.NewButton(toast.body, "Open", nil, nil, 90, function() toast:Hide(); UI.Open("today") end, 12, 24)
+    toast.open = S.Primary(S.NewButton(toast.body, "Open", nil, nil, 90, function() toast:Hide(); UI.Open("today") end, 12, 24))
     toast.open:SetPoint("BOTTOMRIGHT", -6, 4)
     toast.age = S.Text(toast.body, "", nil, nil, 150, 10, S.DIM)
     toast.age:SetPoint("BOTTOMLEFT", 10, 10)

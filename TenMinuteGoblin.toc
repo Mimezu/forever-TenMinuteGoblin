@@ -18,6 +18,7 @@ Crates.lua
 Writs.lua
 Disenchant.lua
 Skin.lua
+CleanSkin.lua
 Core.lua
 Sell.lua
 Buy.lua

@@ -208,7 +208,8 @@ return function(folder)
       b.label.text = label
       if action then b:SetScript("OnClick", action) end
       return b
-    end }
+    end,
+    Role = function() end, Primary = function(b) return b end } -- (Clean Forever: CleanSkin.lua)
   G.Safe = function(fn, ...) if type(fn) ~= "function" then return nil end; local r = { pcall(fn, ...) }; if r[1] then return unpack(r, 2) end end
   G.Plain = function(v) return v end
   G.Calls = function() return W.calls end

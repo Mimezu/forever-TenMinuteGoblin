@@ -3288,11 +3288,15 @@ SlashCmdList.TENMINUTEGOBLIN = function(text)
     for pct, n in pairs(db.houses.cuts or {}) do table.insert(cuts, pct .. "% x" .. n) end
     table.sort(cuts)
     if #cuts > 0 then Print("Cuts seen: " .. table.concat(cuts, ", ")) end
+  elseif text == "look" or text:match("^look%s") then
+    -- /goblin look [legacy | clean]: the window's look (CleanSkin.lua), else the other one
+    local name = G.SetLook and G.SetLook(text:match("^look%s+(%a+)"))
+    if name then Print("look " .. name) end
   elseif text == "briefing" or text == "tooltip" then
     db.settings[text] = not db.settings[text]
     Print(text .. " " .. (db.settings[text] and "on" or "off"))
   elseif text == "help" then
-    Print("/goblin today | sell | buy | craft | favor | money | scan | tracker | briefing | tooltip | house")
+    Print("/goblin today | sell | buy | craft | favor | money | scan | tracker | briefing | tooltip | look | house")
   elseif text ~= "" and ({ today = 1, sell = 1, buy = 1, deals = 1, vendor = 1, craft = 1, ledger = 1, favor = 1, crates = 1, writs = 1, money = 1 })[text] then
     G.Open(text)
   else

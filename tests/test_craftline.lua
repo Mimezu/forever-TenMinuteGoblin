@@ -66,6 +66,7 @@ function S.Text(parent)
   return t
 end
 function S.Color(font, color) font.color = color end
+function S.Role() end -- (Clean Forever: CleanSkin.lua)
 G.Skin = S
 G.Safe = function(fn, ...) if type(fn) ~= "function" then return nil end; local r = { pcall(fn, ...) }; if r[1] then return unpack(r, 2) end end
 G.Plain = function(v) return v end
