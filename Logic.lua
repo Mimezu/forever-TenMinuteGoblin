@@ -1937,6 +1937,50 @@ function L.PruneSeen(seen, now, days)
   return seen
 end
 
+-- Owner stamp (0.16.4): a per-character record (chars[key], money.chars[key])
+-- keeps its character's GUID. A record stamped with another GUID was copied
+-- over by another tool: its captured data goes (bags, posts, recipes...), so
+-- nothing of another character is shown or counted twice, and it is stamped
+-- anew. A record without a stamp takes this one. Returns true when emptied.
+L.CHAR_DATA = { "inventory", "posts", "recipes", "professions", "trainers", "zones", "gold", "level", "zone" }
+L.MONEY_DATA = { "days", "weeks", "flips", "hours", "eod" }
+function L.OwnRecord(rec, guid, fields)
+  if type(rec) ~= "table" or type(guid) ~= "string" or guid == "" then return false end
+  if rec.guid == guid then return false end
+  local copied = rec.guid ~= nil
+  if copied then
+    for _, k in ipairs(fields or L.CHAR_DATA) do rec[k] = nil end
+  end
+  rec.guid = guid
+  return copied
+end
+
+-- His faction's house (houses.faction) and mailbox (houses.mailWhere) belong
+-- to one side: Horde and Alliance prices never mix. houses.factionOf names
+-- the side they hold; the other side's wait in houses.sides[side] = { house,
+-- mailWhere } until a character of that side logs in. Readings from before
+-- 0.16.4 belong to the side of the last auctioneer seen at his faction's
+-- house, else Horde. Returns true when the sides were swapped.
+function L.FactionHouses(houses, faction)
+  if type(houses) ~= "table" or (faction ~= "Horde" and faction ~= "Alliance") then return false end
+  local of = houses.factionOf
+  if of ~= "Horde" and of ~= "Alliance" then
+    local last = houses.last
+    local seen = type(last) == "table" and last.kind == "faction" and last.npcFaction
+    of = (seen == "Horde" or seen == "Alliance") and seen or "Horde"
+    houses.factionOf = of
+  end
+  if of == faction then return false end
+  houses.sides = type(houses.sides) == "table" and houses.sides or {}
+  houses.sides[of] = { house = houses.faction, mailWhere = houses.mailWhere }
+  local mine = type(houses.sides[faction]) == "table" and houses.sides[faction] or {}
+  houses.sides[faction] = nil
+  houses.faction = type(mine.house) == "table" and mine.house or { items = {} }
+  houses.mailWhere = mine.mailWhere
+  houses.factionOf = faction
+  return true
+end
+
 L.GROUPS = { "open", "done", "later", "pass", "expired" }
 L.GROUP_LABELS = { open = "Open", done = "Done", later = "Later", pass = "Passed", expired = "Expired" }
 

@@ -43,6 +43,7 @@ TenMinuteGoblinDB = {
     ["alberich-lastname"] = {       -- (Forever puts the last name in the realm slot;
       name, class, level, gold,     --  GetRealmName can be empty; fallback: GUID)
       seen = t, zone = mapID, zones = { [mapID] = t },
+      guid = UnitGUID,                -- 0.16.4: owner stamp; another GUID = a copied record: its data is reset
       professions = { [name] = { skill, max, t } },
       recipes = {                   -- captured when a profession window opens
         [profession] = {            -- "Blacksmithing", "Cooking", "Mining" (Smelting) ...
@@ -106,6 +107,8 @@ TenMinuteGoblinDB = {
     last = { kind = "faction" | "blackwater", why, at, npc, npcName, npcFaction, zone, subzone, map,
              probe = { [C_AuctionHouse getter] = answer }, cut, api },   -- what the last AH open told
     mailWhere = { map, x, y },      -- the mailbox he last used
+    factionOf = "Horde" | "Alliance",  -- 0.16.4: the side `faction` and `mailWhere` hold (older data: Horde)
+    sides = { [side] = { house = { same as faction }, mailWhere } },  -- the other side's, until it logs in
   },                                -- readings older than 14 days go
 
   sales = { [itemID] = { c = chat lines, m = mails, last = t, price = last amount, name } },
@@ -152,6 +155,7 @@ TenMinuteGoblinDB = {
       days = { [dayNumber] = { ["in:ah"] = c, ["out:repair"] = c, ... } },   -- 90 days
       weeks = { [weekNumber] = { same keys } },                             -- older
       hours = { [hourNumber] = gold },  -- the hour's last purse reading, 48 h (Money's Today line), 0.15.0
+      guid = UnitGUID,                  -- 0.16.4: owner stamp; another GUID = copied: emptied
       eod = { [dayNumber] = gold },     -- the day's last purse reading, 400 days; a day without one is the
                                         -- next day's less that day's net (Money's gold line)
     } },

@@ -53,6 +53,12 @@ local function CharKey()
   return type(guid) == "string" and guid or (name or "unknown")
 end
 
+-- A secret value (Forever) reads as nil.
+local function Unsecret(v)
+  if v ~= nil and type(issecretvalue) == "function" and issecretvalue(v) then return nil end
+  return v
+end
+
 local function Ensure(t, ...)
   for _, k in ipairs({ ... }) do
     if type(t[k]) ~= "table" then t[k] = {} end
@@ -66,6 +72,8 @@ local function InitDB()
   db.mode = L.Mode(db.mode)
   Ensure(db, "settings", "chars", "merchants", "visited", "calls", "money", "sales", "salesByName", "seen", "keep", "lots", "farm", "demand", "houses", "fills", "buyLots")
   L.FillPrune(db.fills, Now())
+  -- 0.16.4: his faction's house and mailbox kept per side (Horde and Alliance prices never mix)
+  L.FactionHouses(db.houses, Unsecret(Safe(UnitFactionGroup, "player")))
   -- 0.15.0: live readings per house (his faction's, the neutral Blackwater house)
   Ensure(db.houses, "faction", "blackwater", "cuts")
   for _, kind in ipairs({ "faction", "blackwater" }) do
@@ -86,6 +94,10 @@ local function InitDB()
   myKey = CharKey()
   if type(db.chars[myKey]) ~= "table" then db.chars[myKey] = {} end
   me = db.chars[myKey]
+  -- 0.16.4: owner stamp; a record copied from another character starts empty here
+  local myGuid = Unsecret(Safe(UnitGUID, "player"))
+  local copied = type(myGuid) == "string" and L.OwnRecord(me, myGuid)
+  if copied then db.money.chars[myKey] = { guid = myGuid } end
   Ensure(me, "inventory", "recipes", "professions", "trainers", "zones", "posts")
   Ensure(me.inventory, "bags", "bank", "auctions", "mail", "greens", "updated")
   M.PostsPrune(me.posts, Now())
@@ -93,8 +105,10 @@ local function InitDB()
   me.name = Safe(UnitName, "player") or me.name
   me.class = select(2, Safe(UnitClass, "player")) or me.class
   me.seen = Now()
+  if type(myGuid) == "string" and L.OwnRecord(db.money.chars[myKey], myGuid, L.MONEY_DATA) then copied = true end
   db.money.chars[myKey] = M.Fresh(db.money.chars[myKey])
   M.Compact(db.money.chars[myKey], M.Day(Now()))
+  if copied then Print("Copied records from another character: reset.") end
   G.db, G.me = db, me
 end
 
