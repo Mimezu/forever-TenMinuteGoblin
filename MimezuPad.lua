@@ -27,7 +27,7 @@
 -- Frames are made at load and at Attach, never while a window is open
 -- (Blizzard's CreateFrame hook refreshes SmartNavigation in the caller's taint).
 -- Attach may run in a lazy Build() before the window's first Show.
-local VERSION = 4
+local VERSION = 5
 local lib = _G.MimezuPad
 if type(lib) == "table" and (tonumber(lib.VERSION) or 0) >= VERSION then return end
 lib = type(lib) == "table" and lib or {}
@@ -645,6 +645,7 @@ function H:SetAwake(on)
         self:Tip(nil)
     end
     if changed then Run(self.opts.onActive, on) end
+    if changed and lib.PollSync then lib.PollSync() end
 end
 
 ---------------------------------------------------------------------------
@@ -1052,7 +1053,10 @@ end
 -- (the one below the top lets go and waits, its focus kept)
 function H:Release()
     self:Take(false)
-    if self.awake then self.awake = false; self.editing = nil; self:Legend(); Run(self.opts.onActive, false) end
+    if self.awake then
+        self.awake = false; self.editing = nil; self:Legend(); Run(self.opts.onActive, false)
+        if lib.PollSync then lib.PollSync() end
+    end
     if lib.ringOwner == self then lib.ring:Hide() end
     self:Tip(nil)
 end
@@ -1117,13 +1121,35 @@ lib.events:SetScript("OnEvent", function(_, event, ...) lib.OnEvent(event, ...) 
 -- (the mouse moving sleeps the ring too, not only on the next press; a
 -- control gone from view takes the ring and its tooltip with it. On the
 -- events frame, always shown: the ring's own OnUpdate stops when it hides.)
+-- The poll runs only while some window has the pad awake; otherwise this frame has no
+-- OnUpdate at all, so an idle session pays nothing for it.
 local elapsed = 0
-lib.events:SetScript("OnUpdate", function(_, dt)
+local function PollStep(_, dt)
     elapsed = elapsed + (dt or 0)
     if elapsed < 0.1 then return end
     elapsed = 0
     lib.OnPoll()
-end)
+end
+function lib.PollSync()
+    local any = false
+    for _, h in ipairs(lib.handles or {}) do
+        if h.awake then any = true; break end
+    end
+    if any then
+        if not lib.polling then
+            lib.polling = true
+            elapsed = 0
+            lib.events:SetScript("OnUpdate", PollStep)
+        end
+    elseif lib.polling then
+        lib.polling = false
+        lib.events:SetScript("OnUpdate", nil)
+    end
+end
+-- An older copy loaded first left its always-on poll on the shared events frame:
+-- take it off, then poll again only if a window is awake right now.
+lib.events:SetScript("OnUpdate", nil)
+lib.polling = false
 function lib.OnPoll()
     local h = lib.Top()
     if not (h and h.awake) then return end
@@ -1169,3 +1195,6 @@ function lib.Attach(window, opts)
     if Open(h) then h:OnShow() end
     return h
 end
+
+-- (at load: poll only if a window is awake right now)
+lib.PollSync()
