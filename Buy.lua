@@ -107,9 +107,23 @@ local function HouseTarget(h)
     gain = f.gain, ah = true, there = HOUSE_NAMES[h.there] or h.there }
 end
 
--- { calls, deals, flips, houses, hidden (counted for Show all), budget }
+local function ResetTarget(r)
+  return { key = "reset:" .. tostring(r.id), kind = "reset", id = r.id, reset = r,
+    name = r.name or G.ItemName(r.id), max = r.max, qty = r.units, value = r.wall,
+    trust = "Sure", trustWhy = "Thin wall reset", gain = r.gain, ah = true }
+end
+
+local function DETarget(de, item)
+  local trust, why = L.TrustWord(item, true)
+  local max = math.floor((de.de or 0) / (1 + (G.Rules().deMinMargin or 0.25)))
+  return { key = "de:" .. tostring(de.key or de.id), kind = "de", id = de.id, de = de,
+    name = de.name or G.ItemName(de.id), max = max > 0 and max or nil, qty = 1, value = de.de, cut = 1,
+    trust = trust, trustWhy = why or "Disenchant", gain = de.gain, ah = max > 0 }
+end
+
+-- { calls, deals, flips, resets, de, houses, hidden (counted for Show all), budget }
 function Buy.Targets(showAll)
-  local out = { calls = {}, deals = {}, flips = {}, houses = {}, hidden = 0, budget = Budget() }
+  local out = { calls = {}, deals = {}, flips = {}, resets = {}, de = {}, houses = {}, hidden = 0, budget = Budget() }
   if not G.db then return out end
   local armedKey = state.armed and state.armed.key
   local taken = {}
@@ -153,6 +167,23 @@ function Buy.Targets(showAll)
       end
     end
   end
+  for _, r in ipairs(G.ResetPlays and G.ResetPlays() or {}) do
+    if not taken[r.id] then table.insert(out.resets, ResetTarget(r)) end
+  end
+  for _, de in ipairs(results and results.deFlips or {}) do
+    if not taken[de.id] then
+      local low, soldOut = Live(de.id)
+      local cur = not soldOut and (low or de.now) or nil
+      if cur and de.de > cur then
+        local kept = L.DEFlip(cur, de.de, G.Rules())
+        local item = P.DataItem(de.id)
+        if kept and (showAll or L.TrustOK(item)) and not G.NoBuy(de.id) then
+          kept.id, kept.key, kept.name = de.id, de.key, de.name
+          table.insert(out.de, DETarget(kept, item))
+        end
+      end
+    end
+  end
   for _, h in ipairs(G.HouseFlips and G.HouseFlips() or {}) do
     if not taken[h.id] then table.insert(out.houses, HouseTarget(h)) end
   end
@@ -160,21 +191,21 @@ function Buy.Targets(showAll)
 end
 
 -- The first target the bar presses when no row is armed: a buy call, a deal,
--- a flip, buyable at the house.
+-- a reset, a flip, a DE flip, buyable at the house.
 local function First(t)
-  for _, list in ipairs({ t.calls, t.deals, t.flips, t.houses or {} }) do
+  for _, list in ipairs({ t.calls, t.deals, t.resets or {}, t.flips, t.de or {}, t.houses or {} }) do
     for _, target in ipairs(list) do if target.ah then return target end end
   end
   return nil
 end
 Buy.First = First
 
--- Today's line: "Buy 3 · +2g" (open calls, deals, flips and their gain).
+-- Today's line: "Buy 3 · +2g" (open calls, deals, flips, resets, DE and their gain).
 -- noCalls: Today lists the calls as rows of their own, the line the rest.
 function Buy.Summary(noCalls)
   local t = Buy.Targets(false)
   local n, gain = 0, 0
-  for _, list in ipairs({ noCalls and {} or t.calls, t.deals, t.flips, t.houses }) do
+  for _, list in ipairs({ noCalls and {} or t.calls, t.deals, t.resets or {}, t.flips, t.de or {}, t.houses }) do
     for _, target in ipairs(list) do
       -- (a quiet call, of a kind he ignores, is on this page but not on Today's line)
       if not (target.call and (target.call.done ~= nil or target.call.quiet)) then n, gain = n + 1, gain + (tonumber(target.gain) or 0) end

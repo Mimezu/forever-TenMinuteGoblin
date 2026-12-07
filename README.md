@@ -11,12 +11,13 @@ Gold for a player with little auction-house time. Claude makes the calls, you ca
   3 calls" (a press pins it). A again repeats. Every call row acts: buy (check, then buy), post, craft
   (mats to Mastercraft); a hold needs no press. Flips are one line, "Buy 10 Iron Bar ≤ 9s → sell ~14s by
   Fri · +40s", bought ones "Holding · sell Fri", skipped ones on paper "Skipped 4 flips · 4 would win".
+  Today also shows upcoming event Catalyst notes and Capital Working % on the AH.
 - **Sell**: your stuff: Post (price each, gain), Undercut, Vendor, Hold, Mail. One press, one action:
   **Post 2/6 · Mithril Bar ×20 · 31s** (Skip), **Repost** (cancels one undercut auction; back in the
-  queue), **Collect** at the mailbox, **Sell** at a merchant. Price: the live lowest (your own matched),
+  queue), **Collect** at the mailbox, **Sell** at a merchant. Price: the live lowest (skipping 1-2 unit bait listings above a deeper wall; your own matched),
   never under 60% of usual, the vendor or the analyser's floor: Hold. A post counts once the house
   says so; the receipt checks the deposit ("Posted 20 · 31s", "Not posted").
-- **Buy**: calls, deals, auctions under the vendor price, vendors worth a trip; a trust word per row
+- **Buy**: calls, deals, order-book resets, disenchant flips, auctions under the vendor price, vendors worth a trip; a trust word per row
   (Sure, Likely; "?" only under Show all). Press once: live check, **Buy 12 · ≤9s · +1g 40s**.
   Again within 15 s: buy (a commodity: Buy, then Pay). Never over the max, a quarter of your gold
   at most; "Gone · now 12s" when it moved. A receipt checks the gold and the units.

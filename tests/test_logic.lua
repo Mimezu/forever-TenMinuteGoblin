@@ -1135,4 +1135,44 @@ eq(L.MailPick({}, 4), nil, "empty inbox")
 local mn, mm, mit = L.MailSummary(mails)
 eq(mn, 2, "two mails worth a press"); eq(mm, 500, "their gold"); eq(mit, 2, "their items")
 
+-- 0.17.0: order-book alpha (TierWall bait skip, ResetPlay, DEFlip, batch craft, HouseRecord tiers, CapitalWorking)
+local baitTiers = L.Tiers({ { unit = 500, qty = 2, own = 0 }, { unit = 1000, qty = 20, own = 0 } })
+local tw = L.TierWall(baitTiers, 5)
+eq(tw.bait, true, "2 cheap units >=15% below wall detected as bait")
+eq(tw.wallPrice, 1000, "wallPrice skips 2-unit bait")
+local pp = L.PostPrice({ tiers = baitTiers, usual = 1000, stack = 20 })
+eq(pp.price, 1000, "PostPrice skips 2-unit bait on stackables")
+eq(pp.why, "Skipped bait", "PostPrice labels skipped bait")
+local ppDeep = L.PostPrice({ tiers = L.Tiers({ { unit = 2000, qty = 20, own = 0 } }), usual = 1000, stack = 20, sellMax = 1300 })
+eq(ppDeep.price, 2000, "soft sellMax does not slash deep active 20-unit wall")
+local ppHard = L.PostPrice({ tiers = L.Tiers({ { unit = 2000, qty = 20, own = 0 } }), usual = 1000, stack = 20, sellMax = 1300, sellMaxHard = true })
+eq(ppHard.price, 1300, "hard sellMax always caps")
+
+local resetTiers = L.Tiers({ { unit = 1000, qty = 4, own = 0 }, { unit = 1200, qty = 2, own = 0 }, { unit = 2000, qty = 10, own = 0 } })
+local rp = L.ResetPlay(resetTiers, { level = 1800, dailySales = 20, gold = 100000 })
+eq(rp ~= nil, true, "ResetPlay finds profitable thin-wall reset")
+eq(rp.units, 6, "ResetPlay buys 6 units below wall")
+eq(rp.wall, 2000, "ResetPlay targets 20s wall")
+
+local deflip = L.DEFlip(1000, 1500)
+eq(deflip ~= nil and deflip.gain, 500, "DEFlip detects +5s DE margin")
+eq(L.DEFlip(1000, 1100), nil, "DEFlip rejects thin margin")
+
+local hrStore = {}
+local hr = L.HouseRecord(hrStore, 3860, resetTiers, 1000)
+eq(#hr.tiers, 3, "HouseRecord persists top 5 tiers")
+eq(hr.tiers[1].unit, 1000, "HouseRecord first tier unit")
+
+local capW = L.CapitalWorking(150000, { { paid = 30000 } }, 20000)
+eq(capW.working, 50000, "CapitalWorking sums held flips + auctions")
+eq(capW.pct, 25, "CapitalWorking computes %")
+
+local batchRec = { out = 274971, n = 1, r = { { id = 6308, q = 1 } } }
+local batchRes = L.RecipeProfit(batchRec, function(id)
+  if id == 274971 then return { ah = 1500, now = 1500, level = 1500, anchor = 1500, sells = "fast", perDay = 15 } end
+  return { ah = 1200, now = 1200, level = 1200, sells = "fast" }
+end, nil, nil, { batch = true, maxBatch = 40 })
+eq(batchRes.crafts, 40, "RecipeProfit scales stackables up to maxBatch 40")
+eq(batchRes.signal, "Make", "RecipeProfit qualifies high-volume stackable on batch profit")
+
 if fails == 0 then print("ok") else print(fails .. " failures"); os.exit(1) end

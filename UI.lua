@@ -755,6 +755,14 @@ function UI.TodayView(page)
     -- (the skipped-flips note is a row of its own under Flips)
     if (G.Mode() == 3 or not note:lower():match("g/h")) and not (shadowLine and L.IsShadowNote(note)) then table.insert(notes, note) end
   end
+  if type(advice) == "table" and type(advice.events) == "table" and #notes < 3 then
+    for _, ev in ipairs(advice.events) do
+      if type(ev) == "table" and type(ev.days) == "number" and ev.days <= 5 and ev.calls and ev.calls > 0 then
+        table.insert(notes, ev.name .. " in " .. ev.days .. "d \194\183 " .. ev.calls .. " plays")
+        break
+      end
+    end
+  end
   page.hidden = G.hiddenCrafts or 0
   local plan = G.Sell.Plan()
   NextBar(page, plan, mine)
@@ -853,10 +861,11 @@ function UI.TodayView(page)
       UI.Show(page, { title = #folded .. " more", rows = list }, true)
     end))
   end
-  -- one money line
+  -- one money line + capital deployment
   local gain = L.SessionGain(G.session.startMoney, GetMoney())
   local moneyText = (gain and gain ~= 0) and (L.RoundGain(gain) .. " today") or "Money"
-  table.insert(rows, Section(moneyText, nil, function() UI.Select("money") end, Right()))
+  local cap = L.CapitalWorking(GetMoney(), holding, G.AuctionsValue and G.AuctionsValue() or 0)
+  table.insert(rows, Section(moneyText, nil, function() UI.Select("money") end, cap and cap.label or Right()))
   local kept = G.KeptList()
   if #kept > 0 then
     table.insert(rows, Section("Kept", #kept, function() UI.Show(page, KeptView(), true) end, "Never sold"))
@@ -1125,6 +1134,25 @@ local function HouseModel(target)
   }
 end
 
+local function ResetModel(r)
+  return {
+    icon = ItemIcon(r.id), name = (r.name or G.ItemName(r.id) or ("#" .. r.id)) .. " \195\151" .. (r.units or 1),
+    sub = "Wall " .. L.RoundMoney(r.wall) .. "  \194\183  " .. math.floor((r.roi or 0) * 100 + 0.5) .. "% ROI",
+    a = L.MoneyColor(r.cost), aLabel = "Cost",
+    b = L.RoundGain(r.gain), bLabel = "Gain", bColor = S.GREEN,
+    tip = "Buy " .. (r.units or 1) .. " below " .. L.Money(r.max) .. ", repost at " .. L.Money(r.wall),
+  }
+end
+
+local function DEModel(de)
+  return {
+    icon = ItemIcon(de.id), name = de.name or G.ItemName(de.id) or ("#" .. de.id),
+    sub = "DE ~" .. L.RoundMoney(de.de) .. "  \194\183  " .. math.floor((de.roi or 0) * 100 + 0.5) .. "%",
+    a = L.MoneyColor(de.now), aLabel = "Now",
+    b = L.RoundGain(de.gain), bLabel = "DE", bColor = S.GREEN,
+  }
+end
+
 local function FlipModel(flip)
   return {
     icon = ItemIcon(flip.id), name = flip.name,
@@ -1159,6 +1187,10 @@ function UI.BuyView(page)
     table.insert(rows, Section("Deals", #t.deals))
     for _, target in ipairs(t.deals) do table.insert(rows, BuyModel(DealModel(target.deal), target)) end
   end
+  if #(t.resets or {}) > 0 then
+    table.insert(rows, Section("Resets", #t.resets))
+    for i = 1, math.min(#t.resets, 4) do table.insert(rows, BuyModel(ResetModel(t.resets[i].reset), t.resets[i])) end
+  end
   if #t.flips > 0 then
     table.insert(rows, Section("Below vendor", #t.flips))
     for i = 1, math.min(#t.flips, 6) do table.insert(rows, BuyModel(FlipModel(t.flips[i].flip), t.flips[i])) end
@@ -1169,6 +1201,10 @@ function UI.BuyView(page)
         UI.Show(page, { title = "Below vendor", rows = list }, true)
       end))
     end
+  end
+  if #(t.de or {}) > 0 then
+    table.insert(rows, Section("Disenchant", #t.de))
+    for i = 1, math.min(#t.de, 4) do table.insert(rows, BuyModel(DEModel(t.de[i].de), t.de[i])) end
   end
   -- the other house (Blackwater or his faction's): buy here, sell there
   if #(t.houses or {}) > 0 then

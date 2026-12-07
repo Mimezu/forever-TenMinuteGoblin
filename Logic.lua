@@ -25,6 +25,13 @@ L.Rules = {
   merchantMinGain = 2000,-- merchant item: 20s per unit after cut and deposit
   craftMinProfit = 1000, -- 10s per craft
   craftMargin = 0.15,    -- and 15% over the reagent cost
+  craftMinBatchProfit = 5000, -- 50s+ batch profit unlocks high-volume stackables
+  craftMinUnitProfit = 50,    -- 50c/unit floor for batch-qualified stackables
+  craftBatchMax = 40,    -- max stackable craft batch
+  resetMinMargin = 0.20, -- thin-wall reset requires 20%+ ROI
+  resetMinGain = 5000,   -- and 50s+ net gain
+  resetShare = 0.15,     -- spend at most 15% of gold on one reset
+  deMinMargin = 0.25,    -- AH-to-DE flip requires 25%+ over buyout
   holdBelow = 0.75,      -- today under 75% of usual: hold
   postAbove = 0.90,      -- today at 90% of usual or more: post
   fastCoverage = 0.6,    -- seen on 60% of the window's days
@@ -753,10 +760,11 @@ function L.Sellable(p, rules)
   return 0
 end
 
--- Crafts in a batch for sale: what the house takes, 1 to 10.
-function L.CraftBatch(made, sellable)
+-- Crafts in a batch for sale: what the house takes, 1 to maxBatch (default 10).
+function L.CraftBatch(made, sellable, maxBatch)
   made = math.max(1, tonumber(made) or 1)
-  return math.max(1, math.min(L.BATCH_MAX, math.floor((tonumber(sellable) or 0) / made)))
+  local cap = tonumber(maxBatch) or L.BATCH_MAX
+  return math.max(1, math.min(cap, math.floor((tonumber(sellable) or 0) / made)))
 end
 
 -- One reagent slot: the cheapest of its alternatives (KorwinEconomy's
@@ -807,7 +815,7 @@ function L.RecipeProfit(recipe, price, rules, stock, opts)
   local out = price(recipe.out) or {}
   local made = recipe.n or 1
   local n = math.max(1, math.floor(tonumber(opts.n) or 1))
-  if opts.batch then n = L.CraftBatch(made, L.Sellable(out, rules)) end
+  if opts.batch then n = L.CraftBatch(made, L.Sellable(out, rules), opts.maxBatch) end
   local total, incomplete = 0, false
   local liveAt, anyLive = nil, false
   local function touch(p)
@@ -883,7 +891,9 @@ function L.RecipeProfit(recipe, price, rules, stock, opts)
   -- the evidence it sells: the vendor and DE always buy; the house needs a word
   local sells = (via == "ah") and out.sells or "fast"
   local block = via == "ah" and L.CraftBlock(out, value, rules) or nil
-  local makes = result.profit >= rules.craftMinProfit and result.profit >= cost * rules.craftMargin
+  local unitOK = result.profit >= rules.craftMinProfit
+    or (result.profit >= (rules.craftMinUnitProfit or 50) and result.profit * n >= (rules.craftMinBatchProfit or 5000))
+  local makes = unitOK and result.profit >= cost * rules.craftMargin
   -- a skill-up: the recipe still teaches (optimal / medium) and the craft
   -- costs him about nothing after selling the product
   local skillUp = recipe.skill == true and not incomplete and result.profit >= -(rules.skillCost or 200)
@@ -897,7 +907,7 @@ function L.RecipeProfit(recipe, price, rules, stock, opts)
     result.signal, result.reason = "Wait", out.speed == "dead" and "Dead" or "Unproven"
   elseif not makes and sells == "slow" then
     result.signal, result.reason = "Wait", "Slow seller"
-  elseif result.profit < rules.craftMinProfit then
+  elseif not unitOK then
     result.signal, result.reason = "Wait", "Small gain"
   elseif result.profit < cost * rules.craftMargin then
     result.signal, result.reason = "Wait", "Thin margin"
@@ -2610,6 +2620,37 @@ end
 -- never asked above it) }.
 -- Returns { word = "Post" | "Hold" | nil, price, floor, low (theirs),
 -- mine (his own price matched), est (no live tier yet), why }.
+-- Walk others' units in live tiers to find the first real wall (minUnits,
+-- default 5) and detect 1-3 cheap bait units >= 15% below it.
+function L.TierWall(tiers, minUnits)
+  minUnits = tonumber(minUnits) or 5
+  local totalOthers, othersLow = 0, nil
+  local wallPrice, baitUnits, baitCost, cum = nil, 0, 0, 0
+  for _, t in ipairs(tiers or {}) do
+    local avail = (t.qty or 1) - math.min(t.qty or 1, tonumber(t.own) or 0)
+    if avail > 0 and type(t.unit) == "number" and t.unit > 0 then
+      if not othersLow then othersLow = t.unit end
+      totalOthers = totalOthers + avail
+      cum = cum + avail
+      if not wallPrice and cum >= minUnits then
+        wallPrice = t.unit
+      end
+    end
+  end
+  if not wallPrice then wallPrice = othersLow end
+  if wallPrice and othersLow and othersLow < wallPrice * 0.85 then
+    for _, t in ipairs(tiers or {}) do
+      local avail = (t.qty or 1) - math.min(t.qty or 1, tonumber(t.own) or 0)
+      if avail > 0 and type(t.unit) == "number" and t.unit < wallPrice * 0.85 then
+        baitUnits = baitUnits + avail
+        baitCost = baitCost + avail * t.unit
+      end
+    end
+  end
+  local bait = baitUnits > 0 and baitUnits <= 3 and wallPrice ~= nil and othersLow ~= nil and othersLow < wallPrice * 0.85
+  return { wallPrice = wallPrice, othersLow = othersLow, baitUnits = baitUnits, baitCost = baitCost, totalOthers = totalOthers, bait = bait }
+end
+
 function L.PostPrice(opts)
   opts = opts or {}
   local floor = L.SellFloor(opts.usual, opts.vendor, opts.costFloor, opts.cut)
@@ -2617,9 +2658,15 @@ function L.PostPrice(opts)
   local own = ownTier
   if type(opts.ownUnit) == "number" and opts.ownUnit > 0 and (own == nil or opts.ownUnit < own) then own = opts.ownUnit end
   local out = { floor = floor, low = others }
+  local wall = opts.tiers and L.TierWall(opts.tiers, opts.wallUnits or 5) or nil
   local price
   if others and not (own and own <= others) then
-    price, out.why = others, "Lowest"
+    if wall and wall.bait and (opts.stack or 1) > 1 and wall.wallPrice then
+      price, out.why = wall.wallPrice, "Skipped bait"
+      out.bait = { units = wall.baitUnits, low = others, wall = wall.wallPrice }
+    else
+      price, out.why = others, "Lowest"
+    end
   elseif own then
     price, out.mine, out.why = own, true, "Yours"
   elseif opts.tiers ~= nil then
@@ -2630,7 +2677,8 @@ function L.PostPrice(opts)
   end
   if type(price) ~= "number" or price <= 0 then out.why = "No price" return out end
   local sellMax = tonumber(opts.sellMax)
-  if sellMax and sellMax > 0 and price > sellMax then price, out.capped = sellMax, true end
+  local deepActive = wall and (wall.totalOthers or 0) >= 15 and not opts.sellMaxHard
+  if sellMax and sellMax > 0 and price > sellMax and not deepActive then price, out.capped = sellMax, true end
   out.price = math.floor(price)
   if floor and out.price < floor then
     out.word, out.why = "Hold", "Low today"
@@ -3148,13 +3196,20 @@ function L.HouseKind(s)
 end
 
 -- One house reading from live tiers: { low = others' lowest (nil: sold
--- out), q = others' units listed, at }, stored by item.
+-- out), q = others' units listed, at, tiers = top 5 others' tiers { unit, avail } }.
 function L.HouseRecord(store, itemID, tiers, now)
   if type(store) ~= "table" or type(itemID) ~= "number" then return nil end
   local low = L.TierLows(tiers)
   local q = 0
-  for _, t in ipairs(tiers or {}) do q = q + (t.qty or 1) - math.min(t.qty or 1, tonumber(t.own) or 0) end
-  local rec = { low = low, q = q, at = now }
+  local top = {}
+  for _, t in ipairs(tiers or {}) do
+    local avail = (t.qty or 1) - math.min(t.qty or 1, tonumber(t.own) or 0)
+    q = q + avail
+    if avail > 0 and #top < 5 and type(t.unit) == "number" and t.unit > 0 then
+      table.insert(top, { unit = t.unit, avail = avail })
+    end
+  end
+  local rec = { low = low, q = q, at = now, tiers = #top > 0 and top or nil }
   store[itemID] = rec
   return rec
 end
@@ -3294,6 +3349,79 @@ function L.LinkPostEnd(outcomes, itemID, state, now, qty)
     if qty then best.back = qty end
   end
   return best
+end
+
+-- Thin-cliff / commodity reset detector over live tiers.
+-- opts = { level, dailySales, gold, cut, maxSpend, minMargin, minGain, maxWallRatio }.
+function L.ResetPlay(tiers, opts)
+  opts = opts or {}
+  local list = {}
+  for _, t in ipairs(tiers or {}) do
+    local avail = (t.qty or 1) - math.min(t.qty or 1, tonumber(t.own) or 0)
+    if avail > 0 and type(t.unit) == "number" and t.unit > 0 then
+      table.insert(list, { unit = t.unit, avail = avail })
+    end
+  end
+  if #list < 2 then return nil end
+  local level = tonumber(opts.level)
+  local maxWall = level and level > 0 and (level * (opts.maxWallRatio or 1.35)) or nil
+  local cut = opts.cut or L.AH_CUT
+  local maxUnits = math.max(5, math.floor((tonumber(opts.dailySales) or 10) * 0.5))
+  local maxSpend = tonumber(opts.maxSpend) or ((tonumber(opts.gold) or 0) * (opts.resetShare or 0.15))
+  local minMargin = opts.minMargin or 0.20
+  local minGain = opts.minGain or 5000
+  local best
+  for i = 2, #list do
+    local w = list[i]
+    if not maxWall or w.unit <= maxWall then
+      -- Wall depth: units at w.unit .. w.unit * 1.05
+      local wallQty = 0
+      for j = i, #list do
+        if list[j].unit <= w.unit * 1.05 then wallQty = wallQty + list[j].avail else break end
+      end
+      if wallQty >= 5 then
+        local buyUnits, buyCost, maxUnit = 0, 0, 0
+        for j = 1, i - 1 do
+          if list[j].unit < w.unit then
+            buyUnits = buyUnits + list[j].avail
+            buyCost = buyCost + list[j].avail * list[j].unit
+            if list[j].unit > maxUnit then maxUnit = list[j].unit end
+          end
+        end
+        if buyUnits >= 2 and buyUnits <= maxUnits and buyCost > 0 and (maxSpend <= 0 or buyCost <= maxSpend) then
+          local net = math.floor(w.unit * cut * buyUnits) - buyCost
+          local roi = net / buyCost
+          if net >= minGain and roi >= minMargin and (best == nil or net > best.gain) then
+            best = { units = buyUnits, cost = buyCost, max = maxUnit, wall = w.unit, gain = net, roi = roi }
+          end
+        end
+      end
+    end
+  end
+  return best
+end
+
+-- AH buyout below expected Disenchant value (net after AH cut).
+function L.DEFlip(now, deValue, rules)
+  rules = rules or L.Rules
+  if type(now) ~= "number" or type(deValue) ~= "number" or now <= 0 or deValue <= 0 then return nil end
+  local gain = deValue - now
+  if gain < (rules.minGain or 500) or deValue < now * (1 + (rules.deMinMargin or 0.25)) then return nil end
+  return { now = now, de = deValue, gain = gain, roi = gain / now, score = gain }
+end
+
+-- Capital working vs idle gold: { working, total, pct, label }.
+function L.CapitalWorking(gold, heldFlips, auctionsValue)
+  gold = math.max(0, tonumber(gold) or 0)
+  local working = math.max(0, tonumber(auctionsValue) or 0)
+  for _, h in ipairs(heldFlips or {}) do
+    working = working + (tonumber(h.paid) or 0)
+  end
+  local total = gold + working
+  local pct = total > 0 and math.floor(working / total * 100 + 0.5) or 0
+  local label = working > 0 and ("Working " .. L.RoundMoney(working) .. " / " .. L.RoundMoney(total) .. " (" .. pct .. "%)")
+    or ("Idle " .. L.RoundMoney(gold))
+  return { working = working, total = total, pct = pct, label = label }
 end
 
 return L

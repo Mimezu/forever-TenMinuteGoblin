@@ -291,16 +291,18 @@ function G.Scan(callback)
   local keys = P.Keys()
   local rules = G.Rules()
   local index = 1
-  local deals, flips = {}, {}
+  local deals, flips, deFlips = {}, {}, {}
+  local hasDE = G.EnchantSkill and G.EnchantSkill() ~= nil
   local function Finish()
     scan.running = false
     table.sort(flips, function(a, b) return a.score > b.score end)
+    table.sort(deFlips, function(a, b) return a.score > b.score end)
     -- vendor flips new since the last pass: a word in the tracker
     local before = {}
     for _, f in ipairs(scan.results and scan.results.flips or {}) do before[f.key] = true end
     local fresh = {}
     for _, f in ipairs(flips) do if not before[f.key] and scan.results then table.insert(fresh, f) end end
-    scan.results = { deals = L.RankDeals(deals, true), flips = flips, keys = #keys, fresh = fresh }
+    scan.results = { deals = L.RankDeals(deals, true), flips = flips, deFlips = deFlips, keys = #keys, fresh = fresh }
     if #fresh > 0 then
       scan.flash = { text = "Vendor flip \194\183 " .. (fresh[1].name or G.ItemName(fresh[1].id) or "?") .. (#fresh > 1 and (" +" .. (#fresh - 1)) or ""), at = Now() }
     end
@@ -331,6 +333,15 @@ function G.Scan(callback)
             flip.key, flip.id, flip.suffix = key, itemID, P.KeySuffix(key)
             flip.name = G.ItemName(itemID, flip.suffix)
             table.insert(flips, flip)
+          end
+          if hasDE and not P.KeySuffix(key) then
+            local deVal = G.DEValue(itemID)
+            local deFlip = deVal and L.DEFlip(now, deVal, rules)
+            if deFlip then
+              deFlip.key, deFlip.id = key, itemID
+              deFlip.name = G.ItemName(itemID)
+              table.insert(deFlips, deFlip)
+            end
           end
         end
       end
@@ -1984,7 +1995,9 @@ function G.LedgerRows(profession)
     for prof, book in pairs(rec.recipes or {}) do
       if profession == nil or profession == prof then
         for recipeKey, recipe in pairs(book) do
-          local result = L.RecipeProfit(recipe, P.Price, rules, G.Holdings, { batch = true, de = G.DEValue })
+          local stack = recipe.out and select(8, Safe(itemInfo, recipe.out))
+          local maxBatch = (tonumber(stack) or 1) > 1 and (rules.craftBatchMax or 40) or 3
+          local result = L.RecipeProfit(recipe, P.Price, rules, G.Holdings, { batch = true, maxBatch = maxBatch, de = G.DEValue })
           result.key, result.profession, result.who = recipeKey, prof, (key ~= myKey) and (rec.name or key) or nil
           result.name, result.icon, result.out, result.n, result.recipe, result.diff = recipe.name, recipe.icon, recipe.out, recipe.n, recipe, recipe.diff
           result.cd = L.CooldownTag(recipe, now)
@@ -2018,7 +2031,10 @@ function G.CraftRowFor(profession, recipeKey)
   local book = me.recipes[profession]
   local recipe = book and book[recipeKey]
   if not recipe then return nil end
-  local result = L.RecipeProfit(recipe, P.Price, G.Rules(), G.Holdings, { batch = true, de = G.DEValue })
+  local rules = G.Rules()
+  local stack = recipe.out and select(8, Safe(itemInfo, recipe.out))
+  local maxBatch = (tonumber(stack) or 1) > 1 and (rules.craftBatchMax or 40) or 3
+  local result = L.RecipeProfit(recipe, P.Price, rules, G.Holdings, { batch = true, maxBatch = maxBatch, de = G.DEValue })
   result.recipe, result.name, result.out = recipe, recipe.name, recipe.out
   result.cd = L.CooldownTag(recipe, Now())
   return result
@@ -2159,6 +2175,49 @@ end
 -- Calls made on the spot from live prices and the analyser's forecasts: a
 -- flip when the live price sits under the target, a sell when a held or
 -- hold item reached it. Hidden like any call once passed or put off.
+function G.AuctionsValue()
+  local total = 0
+  for _, rec in pairs(db and db.chars or {}) do
+    local inv = rec.inventory
+    if type(inv) == "table" then
+      for _, place in ipairs({ "auctions", "bwAuctions" }) do
+        for _, a in pairs(inv[place] or {}) do
+          if type(a) == "table" and type(a.n) == "number" and type(a.price) == "number" then
+            total = total + math.floor(a.n * a.price * (place == "bwAuctions" and L.BLACKWATER_CUT or L.AH_CUT))
+          end
+        end
+      end
+    end
+  end
+  return total
+end
+
+function G.ResetPlays()
+  local out = {}
+  if not (db and AHOpen()) then return out end
+  local rules = G.Rules()
+  local gold = tonumber(Plain(GetMoney())) or 0
+  for itemID, tier in pairs(G.tiers or {}) do
+    if type(itemID) == "number" and type(tier) == "table" and tier.kind == "commodity" and G.FreshTier(itemID) then
+      local item = P.DataItem(itemID)
+      if item and item.speed == "fast" and L.TrustOK(item) and not G.NoBuy(itemID) then
+        local level = tonumber(item.anchor or item.level or item.usual)
+        local daily = tonumber(item.perDay) or (tonumber(item.sold) and item.sold / 7) or 10
+        local r = level and L.ResetPlay(tier.list, {
+          level = level, dailySales = daily, gold = gold, cut = G.Cut(),
+          minMargin = rules.resetMinMargin, minGain = rules.resetMinGain, resetShare = rules.resetShare,
+        }) or nil
+        if r then
+          r.id, r.name = itemID, G.ItemName(itemID) or item.name
+          table.insert(out, r)
+        end
+      end
+    end
+  end
+  table.sort(out, function(a, b) return a.gain > b.gain end)
+  return out
+end
+
 function G.LiveCalls(existing)
   local out = {}
   local data = P.Data()
@@ -2170,13 +2229,26 @@ function G.LiveCalls(existing)
   for _, call in ipairs(existing or {}) do if call.id then taken[call.id .. ":" .. (call.act or "")] = true end end
   for id, item in pairs(data.items) do
     local itemID = tonumber(id)
-    if itemID and type(item) == "table" and type(item.fc) == "table" then
+    if itemID and type(item) == "table" then
       local live, source = P.Now(itemID)
       if live and source == "live" then
         local name = G.ItemName(itemID)
         local held = G.Holdings(itemID)
-        local sell = (held > 0) and L.LiveSell(itemID, item, live, held, { name = name }) or nil
-        local buy = (not sell) and L.LiveFlip(itemID, item, live, { budget = budget, name = name }, rules) or nil
+        local sell = (held > 0 and type(item.fc) == "table") and L.LiveSell(itemID, item, live, held, { name = name }) or nil
+        local buy = (not sell and type(item.fc) == "table") and L.LiveFlip(itemID, item, live, { budget = budget, name = name }, rules) or nil
+        if not sell and not buy and type(item.buyBelow) == "number" and live <= item.buyBelow and item.speed == "fast" and L.TrustOK(item) and not G.NoBuy(itemID) then
+          local level = tonumber(item.anchor or item.level or item.usual)
+          if level and level * L.AH_CUT > live then
+            local stake = (budget and budget > 0) and (budget * (rules.flipShare or 0.25)) or (live * 10)
+            local qty = math.max(1, math.min(rules.lotSize or 20, math.floor(stake / live)))
+            local gain = math.floor((level * L.AH_CUT - live) * qty)
+            if gain >= (rules.minGain or 500) then
+              buy = { call = "live:buy:" .. tostring(itemID), key = "buy", act = "buy", id = itemID, name = name,
+                price = live, qty = qty, sellAt = level, gain = gain, why = "Live watch", minutes = L.ACT_MINUTES.buy,
+                tier = 1, live = true, order = 0 }
+            end
+          end
+        end
         for _, call in ipairs({ sell, buy }) do
           if call and not taken[itemID .. ":" .. call.act] then
             local o = db.calls[call.call]

@@ -99,8 +99,9 @@ TenMinuteGoblinDB = {
   },
   visited = { [npcID] = t },        -- Visit list ticked (counts for a day)
 
-  houses = {                        -- 0.15.0: live readings per auction house
-    faction = { items = { [itemID] = { low = others' lowest unit (nil: sold out), q = others' units, at } },
+  houses = {                        -- 0.15.0: live readings per auction house; 0.17.0: top-5 tiers
+    faction = { items = { [itemID] = { low = others' lowest unit (nil: sold out), q = others' units, at,
+                                       tiers = { { p, n }, ... } } },   -- top 5 live price tiers (others' units)
                 where = { map, x, y (0..100), zone, t } },   -- where he last opened it (Next pins it)
     blackwater = { same },          -- the neutral Blackwater house (15% cut), kept apart: never a faction "now"
     cuts = { [percent] = sales },   -- the cut each seller invoice paid (5 at his house, 15 at Blackwater)
@@ -189,6 +190,8 @@ TenMinuteGoblinData = {
             vendorRatio, flipMinGain, merchantMinGain, craftMinProfit, craftMargin,
             holdBelow, postAbove, fastCoverage, buyBelow, minConf,
             craftMinRate, craftMinSold,                        -- no Make under this region sale rate / sold a day (0.35 / 2)
+            craftMinBatchProfit, craftMinUnitProfit, craftBatchMax, -- 0.17.0: batch-profit craft rule (50s batch, 50c unit, max 40)
+            resetMinMargin, resetMinGain, resetShare, deMinMargin,  -- 0.17.0: order-book reset & disenchant flip rules
             skillChance = { orange, yellow, green, grey },     -- a skill point's chance by colour (fallback 1 / 0.75 / 0.25 / 0)
             itemVerdicts = { [itemID] = { nocraft, craftMinLow, sellMax, vendor, nobuy } },
                                                                -- nocraft: never Make; craftMinLow: Make only while the low is at it
@@ -206,7 +209,9 @@ TenMinuteGoblinData = {
                          speed = "dead" | ..., band = "crashing" | ..., poison = bool, tiny = bool,
                          fc = { target, days, by = unix | "Fri", conf = 0..1 | percent, low, why },
                          trust = "Sure" | "Likely" | "?", trustWhy = "Steady seller" | "Bait listing" | ...,
-                         sellMax = copper } },
+                         sellMax = copper,
+                         sellMaxHard = true | nil,   -- 0.17.0: true = strict cap even over deep market walls
+                         buyBelow = copper } },      -- 0.17.0: max profitable buy price from catalyst/event plays
   -- trust: how far the item's numbers can be believed (the analyser: 100 minus penalties, Sure >= 75,
   -- Likely >= 45). The Buy page shows the word on every row (the reason in the tooltip); a "?" item is
   -- never a buy row, deal or vendor flip (only under Show all). A vendor flip without a word reads Sure.
@@ -228,6 +233,7 @@ TenMinuteGoblinData = {
   advice = {
     sell = {...}, hold = {...}, buy = {...}, vendor = {...}, craft = {...}, farm = {...},
     learn = {...},                                         -- optional; learn calls may also ride in craft
+    events = { { name, days, items, calls }, ... },        -- 0.17.0: upcoming catalyst events (<= 7 days)
     notes = { "short line", ... },                         -- at most 3 shown
     quiet = { [kind] = { w, issued, done } },              -- call kinds he ignores (vendor, visit, craft, niche; never
                                                            -- buy or hold: flips are proven on paper instead);

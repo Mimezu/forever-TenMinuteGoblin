@@ -155,6 +155,24 @@ detour through other pages. Now the fewest presses win:
 - **At the house**: when he used the window there last time (shown at the house; shut while it stays open
   turns that off), it opens with the house, on Today with Next focused.
 
+## Order-book alpha & batch crafting (0.17.0)
+
+- **Bait-skip & deep-wall pricing** (`L.PostPrice`): when live tiers show 1-2 cheap units (<= 30% of
+  the next tier's price) followed by a deeper wall (`q >= 5`), Sell skips the bait and prices against
+  the wall. `sellMax` acts as a soft ceiling when the live market is deep (`q >= 20`) unless
+  `sellMaxHard` is set. Top-5 live tiers save to `houses[kind].items[id].tiers` for offline analysis.
+- **Order-book resets** (`L.ResetPlay`): when a fast item has a thin cheap wall (`<= 10` units)
+  below a second tier that clears `resetMinMargin` (35%) and `resetMinGain` (1g), Buy surfaces a
+  reset play (`Resets` section) with stack-size guidance on Sell.
+- **Disenchant flips** (`L.DEFlip`): when an enchanter on the account can break a cheap item whose
+  expected DE value beats the live buyout by `deMinMargin` (25%) and `flipMinGain`, Buy surfaces a
+  `Disenchant` play.
+- **Batch-profit crafting** (`L.CraftBatch`, `L.RecipeProfit`): stackables whose unit gain is small
+  (`>= craftMinUnitProfit`, 50c) still qualify as **Make** when the 3-day batch up to `craftBatchMax`
+  (40) clears `craftMinBatchProfit` (50s).
+- **Catalyst & Capital Working** (`L.CapitalWorking`): Today's brief shows upcoming `advice.events`
+  catalyst note and the % of gold currently working on the AH (`auctionsValue / (purse + auctionsValue)`).
+
 ## Money's panel (0.15.0)
 
 Gold over time is a line of plain textures (`CreateLine` segments and dots; no library): Today hour by hour
